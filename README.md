@@ -1,0 +1,172 @@
+# Sandboxed Code Lab + Live Diff Grader
+
+Offline-first Python coding lab and automated grading platform built with **FastAPI**, **Docker**, **Redis** (with automatic in-memory fallback), and Python's standard **`ast` / `difflib`** modules.
+
+---
+
+## Project Structure
+
+```text
+code-lab/
+├── backend/
+│   ├── __init__.py
+│   ├── app.py              # FastAPI routes & static frontend serving
+│   ├── queue_worker.py     # Redis / in-memory fallback submission worker
+│   ├── sandbox_runner.py   # Hardened Docker runner (ok, tle, mle, re)
+│   ├── grader.py           # Test-case runner & hidden-output redaction
+│   └── diff_checker.py     # Live stdout diff & AST/token similarity checker
+├── frontend/
+│   ├── index.html          # Student Code Lab UI
+│   ├── teacher.html        # Faculty Live Diff Dashboard
+│   └── styles.css          # Offline-ready dark theme styles
+├── tests/
+│   ├── sample_problem.json # 4-case sample problem (public + hidden edge case)
+│   └── test_grader_local.py# Offline pytest smoke tests
+├── docker/
+│   └── Dockerfile.python   # Minimal Python 3.12 non-root sandbox image
+└── requirements.txt
+```
+
+---
+
+## 1. Setup in VS Code (PowerShell)
+
+Open `code-lab/` in VS Code and create a virtual environment:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+> **Air-gapped lab tip:** On a connected machine, download wheels once (`pip download -r requirements.txt -d wheelhouse`), copy `wheelhouse/` to lab PCs, and install offline with:
+> `pip install --no-index --find-links wheelhouse -r requirements.txt`
+
+---
+
+## 2. Start Redis (or Use Automatic In-Memory Fallback)
+
+### Option A — Local Redis via Docker (Recommended for persistence & multi-worker scaling)
+```powershell
+docker run -d --name code-lab-redis -p 6379:6379 redis:7-alpine
+```
+
+### Option B — Zero-Redis Fallback Mode (Quick Local Testing)
+Do nothing—if `redis://localhost:6379/0` is not running, `QueueWorker` automatically switches to its thread-safe in-memory queue (`"queue_backend": "memory"` in `GET /health`).
+
+---
+
+## 3. Build the Docker Sandbox Image
+
+Build the unprivileged Python 3.12 sandbox image (`code-lab-python:3.12`):
+
+```powershell
+docker build -t code-lab-python:3.12 -f docker/Dockerfile.python .
+```
+
+Verify the hardened image runs offline and read-only:
+
+```powershell
+docker run --rm --network=none --read-only code-lab-python:3.12 python3 -c "print('sandbox ok')"
+```
+
+### Air-Gapped `.tar` Transfer (No Internet on Lab PCs)
+```powershell
+# On connected machine:
+docker save -o code-lab-python.tar code-lab-python:3.12
+
+# On each offline lab PC:
+docker load -i code-lab-python.tar
+```
+
+---
+
+## 4. Run the Server
+
+Start FastAPI with auto-reload (also starts an embedded background `QueueWorker` thread):
+
+```powershell
+uvicorn backend.app:app --reload
+```
+
+Open in your browser:
+- **Student Code Lab:** `http://127.0.0.1:8000/`
+- **Faculty Live Diff Console:** `http://127.0.0.1:8000/teacher`
+- **Health Check:** `http://127.0.0.1:8000/health`
+
+*(Optional)* Run extra external worker processes when using Redis:
+
+```powershell
+python -m backend.queue_worker
+```
+
+---
+
+## 5. Run Offline Smoke Tests
+
+Run the mocked Docker `pytest` suite (executes in < 1 second without needing a running Docker daemon or Redis):
+
+```powershell
+python -m pytest -v tests/test_grader_local.py
+```
+
+---
+
+## 6. 60-Burst Concurrency Notes & Test
+
+### Architecture Behavior Under a 60-Student Burst
+1. `POST /submissions` only validates input bounds (64 KB max) and enqueues a `SubmissionJob`, returning **HTTP `202`** in milliseconds rather than blocking web worker threads on Docker execution.
+2. Each sandbox container enforces `--memory=128m --memory-swap=128m --cpus=0.5 --pids-limit=64 --network=none --read-only` and a strict timeout, protecting the host from infinite loops or memory bombs during a burst.
+3. **Scaling workers safely:** With Redis running, launch 4–6 parallel `python -m backend.queue_worker` processes to drain 60 submissions quickly (~`512–768 MB` peak container RAM, ~`2–3` vCPUs). Keep `--uvicorn` workers decoupled from container execution so HTTP polling (`GET /submissions/{id}`) stays responsive.
+
+### PowerShell 60-Burst Simulation Script
+Run this against a live `uvicorn backend.app:app` server to enqueue 60 submissions concurrently:
+
+```powershell
+$jobs = 1..60 | ForEach-Object {
+  $student = "student-$_"
+  Start-Job -ScriptBlock {
+    param($sid)
+    $body = @{
+      problem_id  = "sum-two-numbers"
+      student_id  = $sid
+      source_code = "a, b = map(int, input().split())`nprint(a + b)`n"
+    } | ConvertTo-Json
+    Invoke-RestMethod -Uri "http://127.0.0.1:8000/submissions" -Method Post -ContentType "application/json" -Body $body
+  } -ArgumentList $student
+}
+
+$results = $jobs | Wait-Job | Receive-Job
+$jobs | Remove-Job
+Write-Host "Enqueued $($results.Count) submissions."
+
+# Check faculty queue summary
+(Invoke-RestMethod -Uri "http://127.0.0.1:8000/faculty/submissions?limit=100").submissions |
+  Group-Object status | Select-Object Name, Count
+```
+
+---
+
+## 7. 2-Minute Offline Demo Script
+
+1. **0:00 – Start & Health Check:**
+   - Start `uvicorn backend.app:app --reload` and open `http://127.0.0.1:8000/health` to confirm `{"status":"ok","queue_backend":"memory"}` (or `"redis"`).
+2. **0:20 – Student Passing Run:**
+   - Open `http://127.0.0.1:8000/`, set Student ID to `alice`, enter:
+     ```python
+     a, b = map(int, input().split())
+     print(a + b)
+     ```
+   - Click **Run & Grade** and show status polling (`queued` → `completed`), `100% (4/4)` score, execution time in `ms`, and all 4 green test cards.
+3. **0:50 – Hidden Case & Infinite Loop Protection:**
+   - Change code to `print(999)` → show public cases display expected/actual live diff while `hidden_large_negatives` hides expected output.
+   - Change code to `while True: pass` → show `FAIL (TLE)` with clean timeout diagnostics and zero hung containers.
+4. **1:20 – Renamed Submission & Faculty Side-by-Side Diff:**
+   - Set Student ID to `bob`, submit a variable-renamed version:
+     ```python
+     """Bob's sum solution."""
+     x, y = map(int, input().split())
+     total = x + y
+     print(total)
+     ```
+   - Open `http://127.0.0.1:8000/teacher`, show `alice` and `bob` in **Live Student Submissions** and **Top Similarity Pairs** (`100.0%`), click **Compare Side-by-Side** to inspect the diff modal and point out the **faculty review disclaimer**.
