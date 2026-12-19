@@ -9,44 +9,333 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="badge">OFFLINE</span>
+      <span class="badge">OFFLINE SANDBOX</span>
       <h1>Sandboxed Code Lab</h1>
     </div>
     <nav class="nav-links">
       <a href="/" class="active">Student Lab</a>
-      <a href="/teacher">Teacher Grader</a>
+      <a href="/teacher">Faculty Console</a>
     </nav>
   </header>
 
-  <main class="workspace-grid">
+  <main class="lab-layout">
     <section class="panel problem-panel">
-      <h2>Problem Prompt</h2>
-      <p id="problem-title" class="muted">Loading problem...</p>
-      <div id="problem-description" class="card">
-        Select or load a problem to view instructions and sample test cases.
-      </div>
-    </section>
-
-    <section class="panel editor-panel">
       <div class="panel-header">
-        <h2>Python Editor</h2>
-        <div class="actions">
-          <button id="run-btn" type="button" class="btn secondary">Run Code</button>
-          <button id="submit-btn" type="button" class="btn primary">Submit &amp; Grade</button>
-        </div>
+        <h2>Problem Statement</h2>
+        <select id="problem-select" class="field-select" aria-label="Select problem"></select>
       </div>
-      <textarea
-        id="code-editor"
-        class="code-input"
-        spellcheck="false"
-        placeholder="# Write your Python solution here..."
-      ></textarea>
+
+      <h3 id="problem-title">Loading problem...</h3>
+      <div class="meta-row">
+        <span id="time-limit-chip" class="meta-chip">Time limit: --</span>
+        <span id="memory-limit-chip" class="meta-chip">Memory: --</span>
+        <span id="test-count-chip" class="meta-chip">Tests: --</span>
+      </div>
+
+      <div id="problem-description" class="card">
+        Loading problem instructions...
+      </div>
+
+      <h3>Sample Test Cases</h3>
+      <div id="sample-cases" class="sample-list">
+        <p class="muted">No sample test cases loaded yet.</p>
+      </div>
     </section>
 
-    <section class="panel output-panel">
-      <h2>Live Diff &amp; Output</h2>
-      <pre id="diff-output" class="terminal-box">Ready.</pre>
-    </section>
+    <div class="right-column">
+      <section class="panel editor-panel">
+        <div class="panel-header">
+          <h2>Python Editor</h2>
+          <div class="control-group">
+            <input
+              id="student-id"
+              class="field-input"
+              type="text"
+              value="student-1"
+              placeholder="Student ID"
+              aria-label="Student ID"
+            />
+            <button id="reset-btn" type="button" class="btn secondary">Reset Starter</button>
+            <button id="run-grade-btn" type="button" class="btn primary">Run &amp; Grade</button>
+          </div>
+        </div>
+
+        <textarea
+          id="code-editor"
+          class="code-input"
+          spellcheck="false"
+          aria-label="Python source code editor"
+          placeholder="# Write your Python solution here..."
+        ></textarea>
+      </section>
+
+      <section class="panel results-panel">
+        <div class="panel-header">
+          <h2>Grading Results</h2>
+          <span id="status-badge" class="status-pill">Idle</span>
+        </div>
+
+        <div class="status-bar">
+          <div class="readout-group">
+            <span>Score: <span id="score-readout" class="readout-value">--</span></span>
+            <span>Passed: <span id="passed-readout" class="readout-value">--</span></span>
+          </div>
+          <div class="readout-group">
+            <span>Execution Time: <span id="exec-time-readout" class="readout-value">-- ms</span></span>
+          </div>
+        </div>
+
+        <div id="error-banner" class="card muted" style="display: none;"></div>
+
+        <div id="test-results-grid" class="cases-grid">
+          <p class="muted">Click <strong>Run &amp; Grade</strong> to execute your code inside the sandbox.</p>
+        </div>
+      </section>
+    </div>
   </main>
+
+  <script>
+    const problemSelect = document.getElementById("problem-select");
+    const problemTitle = document.getElementById("problem-title");
+    const problemDescription = document.getElementById("problem-description");
+    const timeLimitChip = document.getElementById("time-limit-chip");
+    const memoryLimitChip = document.getElementById("memory-limit-chip");
+    const testCountChip = document.getElementById("test-count-chip");
+    const sampleCasesEl = document.getElementById("sample-cases");
+    const studentIdInput = document.getElementById("student-id");
+    const codeEditor = document.getElementById("code-editor");
+    const resetBtn = document.getElementById("reset-btn");
+    const runGradeBtn = document.getElementById("run-grade-btn");
+    const statusBadge = document.getElementById("status-badge");
+    const scoreReadout = document.getElementById("score-readout");
+    const passedReadout = document.getElementById("passed-readout");
+    const execTimeReadout = document.getElementById("exec-time-readout");
+    const errorBanner = document.getElementById("error-banner");
+    const resultsGrid = document.getElementById("test-results-grid");
+
+    let problemsById = {};
+    let activeProblem = null;
+    let pollTimer = null;
+
+    function escapeHtml(text) {
+      return String(text ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
+
+    function setStatus(statusText, cssClass = "") {
+      statusBadge.textContent = statusText;
+      statusBadge.className = `status-pill ${cssClass}`.trim();
+    }
+
+    function selectProblem(problemId) {
+      const problem = problemsById[problemId];
+      if (!problem) return;
+      activeProblem = problem;
+      problemTitle.textContent = problem.title;
+      problemDescription.textContent = problem.description;
+      timeLimitChip.textContent = `Time limit: ${problem.time_limit_seconds}s`;
+      memoryLimitChip.textContent = `Memory: ${problem.memory_limit_mb} MB`;
+      testCountChip.textContent = `Tests: ${problem.total_test_cases} (${problem.hidden_test_cases} hidden)`;
+      codeEditor.value = problem.starter_code || "";
+
+      if (problem.sample_cases && problem.sample_cases.length > 0) {
+        sampleCasesEl.innerHTML = problem.sample_cases
+          .map(
+            (tc) => `
+              <div class="case-card">
+                <div class="case-header">
+                  <span class="case-name">${escapeHtml(tc.name)}</span>
+                  <span class="case-meta">Public</span>
+                </div>
+                <pre class="io-block"><strong>stdin:</strong>\n${escapeHtml(tc.stdin)}</pre>
+                <pre class="io-block"><strong>expected:</strong>\n${escapeHtml(tc.expected_stdout)}</pre>
+              </div>
+            `
+          )
+          .join("");
+      } else {
+        sampleCasesEl.innerHTML = '<p class="muted">No public sample test cases.</p>';
+      }
+    }
+
+    async function loadProblems() {
+      try {
+        const res = await fetch("/problems");
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const problems = data.problems || [];
+        problemsById = {};
+        problemSelect.innerHTML = "";
+        problems.forEach((p) => {
+          problemsById[p.id] = p;
+          const opt = document.createElement("option");
+          opt.value = p.id;
+          opt.textContent = p.title;
+          problemSelect.appendChild(opt);
+        });
+        if (problems.length > 0) {
+          selectProblem(problems[0].id);
+        } else {
+          problemTitle.textContent = "No problems available";
+        }
+      } catch (err) {
+        problemTitle.textContent = "Unable to load problems";
+        problemDescription.textContent = `Backend unavailable (${err.message}).`;
+      }
+    }
+
+    function renderResults(submission) {
+      const cases = submission.cases || [];
+      const totalMs = cases.reduce((sum, c) => sum + (Number(c.duration_ms) || 0), 0);
+      execTimeReadout.textContent = `${totalMs.toFixed(1)} ms`;
+
+      if (submission.score !== null && submission.score !== undefined) {
+        scoreReadout.textContent = `${submission.score}%`;
+        passedReadout.textContent = `${submission.passed}/${submission.total}`;
+      } else {
+        scoreReadout.textContent = "--";
+        passedReadout.textContent = "--";
+      }
+
+      if (submission.error) {
+        errorBanner.style.display = "block";
+        errorBanner.textContent = submission.error;
+      } else {
+        errorBanner.style.display = "none";
+      }
+
+      if (cases.length === 0) {
+        resultsGrid.innerHTML = '<p class="muted">No test case results returned.</p>';
+        return;
+      }
+
+      const liveDiffs = submission.live_diffs || {};
+      resultsGrid.innerHTML = cases
+        .map((c) => {
+          const stateClass = c.passed ? "pass" : "fail";
+          const pillLabel = c.passed ? "PASS" : `FAIL (${c.status.toUpperCase()})`;
+          const diffObj = liveDiffs[c.name];
+          let detailsHtml = "";
+
+          if (c.hidden) {
+            detailsHtml = '<p class="muted">Hidden test case — expected output is protected.</p>';
+          } else if (!c.passed) {
+            const diffLines = diffObj && diffObj.unified_diff ? diffObj.unified_diff.join("") : "";
+            detailsHtml = `
+              <pre class="io-block"><strong>expected:</strong>\n${escapeHtml(c.expected_stdout)}</pre>
+              <pre class="io-block"><strong>actual:</strong>\n${escapeHtml(c.actual_stdout)}</pre>
+              ${c.stderr ? `<pre class="io-block"><strong>stderr:</strong>\n${escapeHtml(c.stderr)}</pre>` : ""}
+              ${diffLines ? `<pre class="io-block"><strong>live diff:</strong>\n${escapeHtml(diffLines)}</pre>` : ""}
+            `;
+          }
+
+          return `
+            <article class="case-card ${stateClass}">
+              <div class="case-header">
+                <span class="case-name">${escapeHtml(c.name)}</span>
+                <span class="status-pill ${stateClass}">${escapeHtml(pillLabel)}</span>
+              </div>
+              <div class="case-meta">
+                <span>${c.hidden ? "Hidden" : "Public"}</span> &bull;
+                <span>${Number(c.duration_ms || 0).toFixed(1)} ms</span>
+              </div>
+              ${detailsHtml}
+            </article>
+          `;
+        })
+        .join("");
+    }
+
+    async function pollSubmission(submissionId) {
+      try {
+        const res = await fetch(`/submissions/${encodeURIComponent(submissionId)}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+
+        setStatus(data.status, data.status);
+        if (data.status === "completed" || data.status === "failed") {
+          clearInterval(pollTimer);
+          pollTimer = null;
+          runGradeBtn.disabled = false;
+          renderResults(data);
+        }
+      } catch (err) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+        runGradeBtn.disabled = false;
+        setStatus("error", "failed");
+        errorBanner.style.display = "block";
+        errorBanner.textContent = `Polling failed: ${err.message}`;
+      }
+    }
+
+    async function submitCode() {
+      if (!activeProblem) return;
+      const sourceCode = codeEditor.value;
+      if (!sourceCode.trim()) {
+        errorBanner.style.display = "block";
+        errorBanner.textContent = "Please write Python code before running.";
+        return;
+      }
+
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+
+      errorBanner.style.display = "none";
+      runGradeBtn.disabled = true;
+      setStatus("queued", "queued");
+      scoreReadout.textContent = "--";
+      passedReadout.textContent = "--";
+      execTimeReadout.textContent = "-- ms";
+      resultsGrid.innerHTML = '<p class="muted">Running tests inside isolated Docker sandbox...</p>';
+
+      try {
+        const res = await fetch("/submissions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            problem_id: activeProblem.id,
+            student_id: studentIdInput.value.trim() || "anonymous",
+            source_code: sourceCode,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || `HTTP ${res.status}`);
+        }
+        setStatus(data.status || "queued", data.status || "queued");
+        pollTimer = setInterval(() => pollSubmission(data.submission_id), 400);
+        pollSubmission(data.submission_id);
+      } catch (err) {
+        runGradeBtn.disabled = false;
+        setStatus("failed", "failed");
+        errorBanner.style.display = "block";
+        errorBanner.textContent = `Submission error: ${err.message}`;
+      }
+    }
+
+    codeEditor.addEventListener("keydown", (e) => {
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const start = codeEditor.selectionStart;
+        const end = codeEditor.selectionEnd;
+        codeEditor.value =
+          codeEditor.value.substring(0, start) + "    " + codeEditor.value.substring(end);
+        codeEditor.selectionStart = codeEditor.selectionEnd = start + 4;
+      }
+    });
+
+    problemSelect.addEventListener("change", (e) => selectProblem(e.target.value));
+    resetBtn.addEventListener("click", () => {
+      if (activeProblem) codeEditor.value = activeProblem.starter_code || "";
+    });
+    runGradeBtn.addEventListener("click", submitCode);
+
+    loadProblems();
+  </script>
 </body>
 </html>
