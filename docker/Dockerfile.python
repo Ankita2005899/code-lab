@@ -1,11 +1,19 @@
-# Offline-friendly Python sandbox image for executing untrusted student code
-FROM python:3.11-slim
+# Air-gapped / offline lab workflow:
+#   1. On a connected machine:
+#        docker pull python:3.12-slim
+#        docker build -t code-lab-python:3.12 -f docker/Dockerfile.python .
+#        docker save -o code-lab-python.tar code-lab-python:3.12
+#        (or save the base image: docker save -o python-3.12-slim.tar python:3.12-slim)
+#   2. Copy the .tar file to each air-gapped lab PC and load it:
+#        docker load -i code-lab-python.tar
+
+FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
-# Create an unprivileged user to isolate code execution
-RUN useradd --create-home --shell /bin/false sandbox
+# Non-root user with no extra packages installed
+RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin sandbox
 
 WORKDIR /sandbox
 RUN chown sandbox:sandbox /sandbox
