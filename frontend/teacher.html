@@ -3,34 +3,445 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Code Lab — Teacher Console</title>
+  <title>Code Lab — Faculty Live Diff Dashboard</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="badge">TEACHER</span>
-      <h1>Live Diff Grader Console</h1>
+      <span class="badge">FACULTY</span>
+      <h1>Live Diff &amp; Submission Dashboard</h1>
     </div>
     <nav class="nav-links">
       <a href="/">Student Lab</a>
-      <a href="/teacher" class="active">Teacher Grader</a>
+      <a href="/teacher" class="active">Faculty Console</a>
     </nav>
   </header>
 
-  <main class="workspace-grid">
+  <main class="faculty-layout">
     <section class="panel">
-      <h2>Problem Definition</h2>
-      <p class="muted">Manage test cases, resource limits, and reference outputs offline.</p>
-      <pre id="problem-json-preview" class="terminal-box">No problem loaded yet.</pre>
-    </section>
+      <div class="panel-header">
+        <h2>Live Student Submissions</h2>
+        <div class="control-group">
+          <select id="status-filter" class="field-select" aria-label="Filter by status">
+            <option value="all">All Statuses</option>
+            <option value="completed">Completed</option>
+            <option value="running">Running</option>
+            <option value="queued">Queued</option>
+            <option value="failed">Failed</option>
+          </select>
+          <input
+            id="search-filter"
+            class="field-input"
+            type="text"
+            placeholder="Filter student or problem..."
+            aria-label="Filter student or problem"
+          />
+          <label class="muted" style="display: inline-flex; align-items: center; gap: 0.35rem;">
+            <input id="auto-refresh" type="checkbox" checked />
+            Auto-refresh
+          </label>
+          <button id="refresh-btn" type="button" class="btn secondary">Refresh</button>
+        </div>
+      </div>
 
-    <section class="panel">
-      <h2>Submissions &amp; Diff Review</h2>
-      <div id="submission-list" class="card">
-        Queued and graded submissions will appear here.
+      <div id="faculty-stats" class="meta-row">
+        <span class="meta-chip">Total: 0</span>
+        <span class="meta-chip">Completed: 0</span>
+        <span class="meta-chip">Avg Score: --</span>
+      </div>
+
+      <div style="overflow-x: auto;">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Submission</th>
+              <th>Student</th>
+              <th>Problem</th>
+              <th>Status</th>
+              <th>Score</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="submissions-tbody">
+            <tr>
+              <td colspan="6" class="muted">Loading submissions...</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </section>
+
+    <div class="right-column">
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Top Similarity Pairs</h2>
+          <span class="meta-chip">AST / Token Review</span>
+        </div>
+
+        <div id="review-note-banner" class="disclaimer-banner">
+          Similarity flags require faculty review and are NOT proof of cheating.
+        </div>
+
+        <div id="similarity-pairs-list" class="sample-list">
+          <p class="muted">No similarity pairs computed yet (needs 2+ completed submissions).</p>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Manual Pair Comparison</h2>
+        <p class="muted">Select any two submissions to inspect side-by-side.</p>
+        <div class="control-group">
+          <select id="compare-a-select" class="field-select" aria-label="Submission A"></select>
+          <select id="compare-b-select" class="field-select" aria-label="Submission B"></select>
+          <button id="compare-manual-btn" type="button" class="btn primary">Compare Side-by-Side</button>
+        </div>
+      </section>
+    </div>
   </main>
+
+  <div id="diff-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="diff-modal-title">
+    <div class="modal-dialog">
+      <div class="panel-header">
+        <div class="brand">
+          <h2 id="diff-modal-title">Side-by-Side Code Comparison</h2>
+          <span id="modal-similarity-badge" class="similarity-badge">--% Similarity</span>
+        </div>
+        <button id="close-modal-btn" type="button" class="btn secondary">Close</button>
+      </div>
+
+      <div id="modal-review-note" class="disclaimer-banner">
+        Similarity flags require faculty review and are NOT proof of cheating.
+      </div>
+
+      <div class="modal-body">
+        <div class="side-diff-grid">
+          <div class="diff-pane">
+            <div id="pane-a-header" class="diff-pane-header">Submission A</div>
+            <div id="pane-a-code" class="diff-code"></div>
+          </div>
+          <div class="diff-pane">
+            <div id="pane-b-header" class="diff-pane-header">Submission B</div>
+            <div id="pane-b-code" class="diff-code"></div>
+          </div>
+        </div>
+
+        <div>
+          <h3>Block &amp; Unified Diff Summary</h3>
+          <pre id="modal-unified-diff" class="terminal-box" style="margin-top: 0.4rem;"></pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const statusFilter = document.getElementById("status-filter");
+    const searchFilter = document.getElementById("search-filter");
+    const autoRefreshCheckbox = document.getElementById("auto-refresh");
+    const refreshBtn = document.getElementById("refresh-btn");
+    const facultyStats = document.getElementById("faculty-stats");
+    const submissionsTbody = document.getElementById("submissions-tbody");
+    const reviewNoteBanner = document.getElementById("review-note-banner");
+    const similarityPairsList = document.getElementById("similarity-pairs-list");
+    const compareASelect = document.getElementById("compare-a-select");
+    const compareBSelect = document.getElementById("compare-b-select");
+    const compareManualBtn = document.getElementById("compare-manual-btn");
+
+    const diffModal = document.getElementById("diff-modal");
+    const closeModalBtn = document.getElementById("close-modal-btn");
+    const modalSimilarityBadge = document.getElementById("modal-similarity-badge");
+    const modalReviewNote = document.getElementById("modal-review-note");
+    const paneAHeader = document.getElementById("pane-a-header");
+    const paneBHeader = document.getElementById("pane-b-header");
+    const paneACode = document.getElementById("pane-a-code");
+    const paneBCode = document.getElementById("pane-b-code");
+    const modalUnifiedDiff = document.getElementById("modal-unified-diff");
+
+    let allSubmissions = [];
+    let allPairs = [];
+    let refreshTimer = null;
+
+    function escapeHtml(text) {
+      return String(text ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
+
+    function renderSubmissionsTable() {
+      const wantedStatus = statusFilter.value;
+      const query = searchFilter.value.trim().toLowerCase();
+
+      const filtered = allSubmissions.filter((sub) => {
+        if (wantedStatus !== "all" && sub.status !== wantedStatus) return false;
+        if (query) {
+          const hay = `${sub.submission_id} ${sub.student_id} ${sub.problem_id}`.toLowerCase();
+          if (!hay.includes(query)) return false;
+        }
+        return true;
+      });
+
+      const completed = allSubmissions.filter((s) => s.status === "completed" && s.score !== null);
+      const avgScore =
+        completed.length > 0
+          ? (completed.reduce((acc, s) => acc + Number(s.score || 0), 0) / completed.length).toFixed(1)
+          : "--";
+      facultyStats.innerHTML = `
+        <span class="meta-chip">Total: ${allSubmissions.length}</span>
+        <span class="meta-chip">Completed: ${completed.length}</span>
+        <span class="meta-chip">Avg Score: ${avgScore}${avgScore === "--" ? "" : "%"}</span>
+      `;
+
+      if (filtered.length === 0) {
+        submissionsTbody.innerHTML =
+          '<tr><td colspan="6" class="muted">No matching submissions found.</td></tr>';
+        return;
+      }
+
+      submissionsTbody.innerHTML = filtered
+        .map((sub) => {
+          const scoreText =
+            sub.score !== null && sub.score !== undefined
+              ? `${sub.score}% (${sub.passed}/${sub.total})`
+              : "--";
+          return `
+            <tr>
+              <td class="case-name">${escapeHtml(sub.submission_id)}</td>
+              <td>${escapeHtml(sub.student_id)}</td>
+              <td class="case-meta">${escapeHtml(sub.problem_id)}</td>
+              <td><span class="status-pill ${escapeHtml(sub.status)}">${escapeHtml(sub.status)}</span></td>
+              <td class="case-meta">${escapeHtml(scoreText)}</td>
+              <td>
+                <button type="button" class="btn secondary pick-sub-btn" data-id="${escapeHtml(sub.submission_id)}">
+                  Inspect
+                </button>
+              </td>
+            </tr>
+          `;
+        })
+        .join("");
+
+      document.querySelectorAll(".pick-sub-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const id = btn.getAttribute("data-id");
+          const sub = allSubmissions.find((s) => s.submission_id === id);
+          if (!sub) return;
+          openDiffModal({
+            labelA: `${sub.student_id} (${sub.submission_id})`,
+            codeA: sub.source_code || "",
+            labelB: "Compare Target (select another in Manual Comparison)",
+            codeB: compareBSelect.value
+              ? (allSubmissions.find((s) => s.submission_id === compareBSelect.value)?.source_code || "")
+              : sub.source_code || "",
+            similarityPercent: null,
+            flagged: false,
+            unifiedDiff: [],
+            reviewNote: reviewNoteBanner.textContent,
+          });
+        });
+      });
+    }
+
+    function populateCompareDropdowns() {
+      const prevA = compareASelect.value;
+      const prevB = compareBSelect.value;
+      const optionsHtml = allSubmissions
+        .map(
+          (s) =>
+            `<option value="${escapeHtml(s.submission_id)}">${escapeHtml(s.student_id)} — ${escapeHtml(s.submission_id)} (${escapeHtml(s.problem_id)})</option>`
+        )
+        .join("");
+      compareASelect.innerHTML = optionsHtml || '<option value="">No submissions</option>';
+      compareBSelect.innerHTML = optionsHtml || '<option value="">No submissions</option>';
+
+      if (prevA && allSubmissions.some((s) => s.submission_id === prevA)) compareASelect.value = prevA;
+      if (prevB && allSubmissions.some((s) => s.submission_id === prevB)) {
+        compareBSelect.value = prevB;
+      } else if (allSubmissions.length > 1) {
+        compareBSelect.value = allSubmissions[1].submission_id;
+      }
+    }
+
+    function renderSimilarityPairs() {
+      if (!allPairs || allPairs.length === 0) {
+        similarityPairsList.innerHTML =
+          '<p class="muted">No similarity pairs computed yet (needs 2+ completed submissions from distinct students).</p>';
+        return;
+      }
+
+      similarityPairsList.innerHTML = allPairs
+        .map((pair, idx) => {
+          const badgeClass =
+            pair.similarity_percent >= 90 ? "high" : pair.flagged ? "flagged" : "";
+          return `
+            <article class="case-card ${pair.flagged ? "fail" : ""}">
+              <div class="case-header">
+                <span class="case-name">${escapeHtml(pair.student_a)} vs ${escapeHtml(pair.student_b)}</span>
+                <span class="similarity-badge ${badgeClass}">${Number(pair.similarity_percent).toFixed(1)}%</span>
+              </div>
+              <div class="case-meta">
+                ${escapeHtml(pair.problem_id)} &bull;
+                ${escapeHtml(pair.submission_a)} / ${escapeHtml(pair.submission_b)} &bull;
+                mode: ${escapeHtml(pair.analysis_mode)}
+              </div>
+              <div>
+                <button type="button" class="btn primary open-pair-btn" data-index="${idx}">
+                  Compare Side-by-Side
+                </button>
+              </div>
+            </article>
+          `;
+        })
+        .join("");
+
+      document.querySelectorAll(".open-pair-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const pair = allPairs[Number(btn.getAttribute("data-index"))];
+          if (!pair) return;
+          const subA = allSubmissions.find((s) => s.submission_id === pair.submission_a);
+          const subB = allSubmissions.find((s) => s.submission_id === pair.submission_b);
+          openDiffModal({
+            labelA: `${pair.student_a} (${pair.submission_a})`,
+            codeA: subA ? subA.source_code : "",
+            labelB: `${pair.student_b} (${pair.submission_b})`,
+            codeB: subB ? subB.source_code : "",
+            similarityPercent: pair.similarity_percent,
+            flagged: pair.flagged,
+            unifiedDiff: pair.unified_diff || [],
+            reviewNote: pair.review_note,
+          });
+        });
+      });
+    }
+
+    function renderSideBySideLines(codeA, codeB) {
+      const linesA = String(codeA || "").split("\n");
+      const linesB = String(codeB || "").split("\n");
+      const maxLen = Math.max(linesA.length, linesB.length);
+
+      let htmlA = "";
+      let htmlB = "";
+      for (let i = 0; i < maxLen; i += 1) {
+        const lineA = linesA[i];
+        const lineB = linesB[i];
+        const differs = lineA !== lineB;
+        const clsA = differs ? (lineA === undefined ? "removed" : "changed") : "";
+        const clsB = differs ? (lineB === undefined ? "added" : "changed") : "";
+        htmlA += `<div class="diff-row ${clsA}"><span class="diff-ln">${i + 1}</span><span>${escapeHtml(lineA ?? "")}</span></div>`;
+        htmlB += `<div class="diff-row ${clsB}"><span class="diff-ln">${i + 1}</span><span>${escapeHtml(lineB ?? "")}</span></div>`;
+      }
+      paneACode.innerHTML = htmlA;
+      paneBCode.innerHTML = htmlB;
+    }
+
+    function openDiffModal({
+      labelA,
+      codeA,
+      labelB,
+      codeB,
+      similarityPercent,
+      flagged,
+      unifiedDiff,
+      reviewNote,
+    }) {
+      paneAHeader.textContent = labelA;
+      paneBHeader.textContent = labelB;
+      renderSideBySideLines(codeA, codeB);
+
+      if (similarityPercent !== null && similarityPercent !== undefined) {
+        const pct = Number(similarityPercent).toFixed(1);
+        modalSimilarityBadge.textContent = flagged
+          ? `${pct}% Similarity — Flagged for Review`
+          : `${pct}% Similarity`;
+        modalSimilarityBadge.className = `similarity-badge ${
+          similarityPercent >= 90 ? "high" : flagged ? "flagged" : ""
+        }`.trim();
+      } else {
+        modalSimilarityBadge.textContent = "Side-by-Side Inspection";
+        modalSimilarityBadge.className = "similarity-badge";
+      }
+
+      modalReviewNote.textContent =
+        reviewNote || "Similarity flags require faculty review and are NOT proof of cheating.";
+
+      const diffText =
+        unifiedDiff && unifiedDiff.length > 0
+          ? unifiedDiff.join("")
+          : "No unified diff lines (submissions may be identical or inspected manually).";
+      modalUnifiedDiff.textContent = diffText;
+
+      diffModal.classList.add("open");
+    }
+
+    function closeDiffModal() {
+      diffModal.classList.remove("open");
+    }
+
+    async function fetchFacultyData() {
+      try {
+        const res = await fetch("/faculty/submissions?limit=50&top_pairs=15");
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        allSubmissions = data.submissions || [];
+        allPairs = data.top_similarity_pairs || [];
+        if (data.review_note) {
+          reviewNoteBanner.textContent = data.review_note;
+        }
+        renderSubmissionsTable();
+        populateCompareDropdowns();
+        renderSimilarityPairs();
+      } catch (err) {
+        submissionsTbody.innerHTML = `<tr><td colspan="6" class="muted">Unable to load faculty feed (${escapeHtml(err.message)}).</td></tr>`;
+      }
+    }
+
+    compareManualBtn.addEventListener("click", () => {
+      const subA = allSubmissions.find((s) => s.submission_id === compareASelect.value);
+      const subB = allSubmissions.find((s) => s.submission_id === compareBSelect.value);
+      if (!subA || !subB) return;
+
+      const matchingPair = allPairs.find(
+        (p) =>
+          (p.submission_a === subA.submission_id && p.submission_b === subB.submission_id) ||
+          (p.submission_a === subB.submission_id && p.submission_b === subA.submission_id)
+      );
+
+      openDiffModal({
+        labelA: `${subA.student_id} (${subA.submission_id})`,
+        codeA: subA.source_code || "",
+        labelB: `${subB.student_id} (${subB.submission_id})`,
+        codeB: subB.source_code || "",
+        similarityPercent: matchingPair ? matchingPair.similarity_percent : null,
+        flagged: matchingPair ? matchingPair.flagged : false,
+        unifiedDiff: matchingPair ? matchingPair.unified_diff : [],
+        reviewNote: matchingPair ? matchingPair.review_note : reviewNoteBanner.textContent,
+      });
+    });
+
+    statusFilter.addEventListener("change", renderSubmissionsTable);
+    searchFilter.addEventListener("input", renderSubmissionsTable);
+    refreshBtn.addEventListener("click", fetchFacultyData);
+    closeModalBtn.addEventListener("click", closeDiffModal);
+    diffModal.addEventListener("click", (e) => {
+      if (e.target === diffModal) closeDiffModal();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeDiffModal();
+    });
+
+    function configureAutoRefresh() {
+      if (refreshTimer) {
+        clearInterval(refreshTimer);
+        refreshTimer = null;
+      }
+      if (autoRefreshCheckbox.checked) {
+        refreshTimer = setInterval(fetchFacultyData, 3000);
+      }
+    }
+    autoRefreshCheckbox.addEventListener("change", configureAutoRefresh);
+
+    fetchFacultyData();
+    configureAutoRefresh();
+  </script>
 </body>
 </html>
