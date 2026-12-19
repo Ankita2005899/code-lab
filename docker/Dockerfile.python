@@ -1,0 +1,15 @@
+# Offline-friendly Python sandbox image for executing untrusted student code
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+# Create an unprivileged user to isolate code execution
+RUN useradd --create-home --shell /bin/false sandbox
+
+WORKDIR /sandbox
+RUN chown sandbox:sandbox /sandbox
+
+USER sandbox
+
+CMD ["python3"]

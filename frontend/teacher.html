@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Code Lab — Teacher Console</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="badge">TEACHER</span>
+      <h1>Live Diff Grader Console</h1>
+    </div>
+    <nav class="nav-links">
+      <a href="/">Student Lab</a>
+      <a href="/teacher" class="active">Teacher Grader</a>
+    </nav>
+  </header>
+
+  <main class="workspace-grid">
+    <section class="panel">
+      <h2>Problem Definition</h2>
+      <p class="muted">Manage test cases, resource limits, and reference outputs offline.</p>
+      <pre id="problem-json-preview" class="terminal-box">No problem loaded yet.</pre>
+    </section>
+
+    <section class="panel">
+      <h2>Submissions &amp; Diff Review</h2>
+      <div id="submission-list" class="card">
+        Queued and graded submissions will appear here.
+      </div>
+    </section>
+  </main>
+</body>
+</html>

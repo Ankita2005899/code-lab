@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Code Lab — Student Workspace</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="badge">OFFLINE</span>
+      <h1>Sandboxed Code Lab</h1>
+    </div>
+    <nav class="nav-links">
+      <a href="/" class="active">Student Lab</a>
+      <a href="/teacher">Teacher Grader</a>
+    </nav>
+  </header>
+
+  <main class="workspace-grid">
+    <section class="panel problem-panel">
+      <h2>Problem Prompt</h2>
+      <p id="problem-title" class="muted">Loading problem...</p>
+      <div id="problem-description" class="card">
+        Select or load a problem to view instructions and sample test cases.
+      </div>
+    </section>
+
+    <section class="panel editor-panel">
+      <div class="panel-header">
+        <h2>Python Editor</h2>
+        <div class="actions">
+          <button id="run-btn" type="button" class="btn secondary">Run Code</button>
+          <button id="submit-btn" type="button" class="btn primary">Submit &amp; Grade</button>
+        </div>
+      </div>
+      <textarea
+        id="code-editor"
+        class="code-input"
+        spellcheck="false"
+        placeholder="# Write your Python solution here..."
+      ></textarea>
+    </section>
+
+    <section class="panel output-panel">
+      <h2>Live Diff &amp; Output</h2>
+      <pre id="diff-output" class="terminal-box">Ready.</pre>
+    </section>
+  </main>
+</body>
+</html>
