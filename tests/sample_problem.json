@@ -2,7 +2,7 @@
   "id": "sum-two-numbers",
   "title": "Sum of Two Integers",
   "description": "Read two space-separated integers from standard input and print their sum.",
-  "starter_code": "a, b = map(int, input().split())\nprint(a + b)\n",
+  "starter_code": "a, b = map(int, input().split())\n# TODO: print the sum of a and b\n",
   "time_limit_seconds": 2.0,
   "memory_limit_mb": 128,
   "test_cases": [
@@ -19,9 +19,15 @@
       "hidden": false
     },
     {
-      "name": "large_values",
-      "stdin": "100000 250000\n",
-      "expected_stdout": "350000\n",
+      "name": "edge_extra_whitespace_zeros",
+      "stdin": "   0    0   \n",
+      "expected_stdout": "0\n",
+      "hidden": false
+    },
+    {
+      "name": "hidden_large_negatives",
+      "stdin": "-1000000000 -250000000\n",
+      "expected_stdout": "-1250000000\n",
       "hidden": true
     }
   ]
