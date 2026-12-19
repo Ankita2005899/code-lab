@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -20,6 +21,8 @@ DEFAULT_MEMORY_LIMIT_MB = 128
 DEFAULT_CPU_LIMIT = 0.5
 DEFAULT_PIDS_LIMIT = 64
 MAX_OUTPUT_CHARS = 65_536
+MAX_SOURCE_BYTES = 65_536
+MAX_STDIN_BYTES = 65_536
 
 
 class SandboxResult(BaseModel):
@@ -46,10 +49,21 @@ def _classify_status(exit_code: int, stderr: str) -> StatusType:
     """Map container exit code and stderr to ok, mle, or re."""
     if exit_code == 0:
         return "ok"
-    # Exit code 137 indicates SIGKILL, which Docker emits on container OOM kills.
-    if exit_code == 137 or "MemoryError" in stderr:
+    # Exit code 137 indicates SIGKILL (Docker OOM killer when swap == memory).
+    if exit_code == 137 or "MemoryError" in stderr or "Cannot allocate memory" in stderr:
         return "mle"
     return "re"
+
+
+def _format_error_stderr(status: StatusType, stderr: str, memory_limit_mb: int) -> str:
+    """Attach clear diagnostic context for memory bombs and runtime failures."""
+    if status == "mle":
+        note = (
+            f"Memory Limit Exceeded (MLE): Process exceeded the {memory_limit_mb} MB "
+            "sandbox memory limit."
+        )
+        return _truncate_output(f"{stderr}\n{note}".strip() if stderr else note)
+    return _truncate_output(stderr)
 
 
 class SandboxRunner:
@@ -63,6 +77,8 @@ class SandboxRunner:
         cpu_limit: float = DEFAULT_CPU_LIMIT,
         pids_limit: int = DEFAULT_PIDS_LIMIT,
         docker_bin: str = "docker",
+        max_source_bytes: int = MAX_SOURCE_BYTES,
+        max_stdin_bytes: int = MAX_STDIN_BYTES,
     ) -> None:
         self.image = image
         self.timeout_seconds = timeout_seconds
@@ -70,6 +86,8 @@ class SandboxRunner:
         self.cpu_limit = cpu_limit
         self.pids_limit = pids_limit
         self.docker_bin = docker_bin
+        self.max_source_bytes = max_source_bytes
+        self.max_stdin_bytes = max_stdin_bytes
 
     def build_docker_command(self, code_dir: Path, container_name: str) -> list[str]:
         """Build the hardened `docker run` argument list."""
@@ -111,14 +129,38 @@ class SandboxRunner:
         except Exception:
             pass
 
+    def _validate_inputs(self, source_code: str, stdin_data: str) -> str | None:
+        """Validate source code and stdin byte sizes before launching Docker."""
+        source_bytes = len(source_code.encode("utf-8", errors="replace"))
+        if source_bytes > self.max_source_bytes:
+            return f"Input Limit Exceeded: source_code ({source_bytes} bytes) exceeds {self.max_source_bytes} byte limit."
+
+        stdin_bytes = len(stdin_data.encode("utf-8", errors="replace"))
+        if stdin_bytes > self.max_stdin_bytes:
+            return f"Input Limit Exceeded: stdin ({stdin_bytes} bytes) exceeds {self.max_stdin_bytes} byte limit."
+
+        return None
+
     def run(self, source_code: str, stdin_data: str = "") -> SandboxResult:
         """Execute Python source code inside Docker and return a SandboxResult."""
+        validation_error = self._validate_inputs(source_code, stdin_data)
+        if validation_error is not None:
+            return SandboxResult(status="re", stdout="", stderr=validation_error, duration_ms=0.0)
+
         container_name = f"codelab-{uuid.uuid4().hex[:12]}"
         start = time.perf_counter()
+        tmp_path = Path(tempfile.mkdtemp(prefix="codelab_")).resolve()
 
-        with tempfile.TemporaryDirectory(prefix="codelab_") as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            script_path = tmp_path / "solution.py"
+        try:
+            script_path = (tmp_path / "solution.py").resolve()
+            if not script_path.is_relative_to(tmp_path):
+                return SandboxResult(
+                    status="re",
+                    stdout="",
+                    stderr="Invalid sandbox script path.",
+                    duration_ms=0.0,
+                )
+
             script_path.write_text(source_code, encoding="utf-8")
             try:
                 os.chmod(tmp_path, 0o755)
@@ -144,7 +186,10 @@ class SandboxRunner:
                 duration_ms = round((time.perf_counter() - start) * 1000, 2)
                 raw_stdout = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
                 raw_stderr = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-                timeout_note = f"Execution exceeded {self.timeout_seconds}s time limit."
+                timeout_note = (
+                    f"Time Limit Exceeded (TLE): Execution exceeded the {self.timeout_seconds}s "
+                    "limit (possible infinite loop)."
+                )
                 combined_stderr = f"{raw_stderr}\n{timeout_note}".strip()
                 return SandboxResult(
                     status="tle",
@@ -168,11 +213,14 @@ class SandboxRunner:
                     stderr=f"Failed to launch sandbox container: {exc}",
                     duration_ms=duration_ms,
                 )
+        finally:
+            shutil.rmtree(tmp_path, ignore_errors=True)
 
         duration_ms = round((time.perf_counter() - start) * 1000, 2)
         stdout = _truncate_output(completed.stdout or "")
-        stderr = _truncate_output(completed.stderr or "")
-        status = _classify_status(completed.returncode, stderr)
+        raw_stderr = completed.stderr or ""
+        status = _classify_status(completed.returncode, raw_stderr)
+        stderr = _format_error_stderr(status, raw_stderr, self.memory_limit_mb)
         return SandboxResult(
             status=status,
             stdout=stdout,

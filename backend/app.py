@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from contextlib import asynccontextmanager
 from itertools import combinations
 from pathlib import Path
@@ -10,34 +11,75 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from backend.diff_checker import FACULTY_REVIEW_NOTE, compare_submissions
 from backend.grader import ProblemDefinition, load_problem
 from backend.queue_worker import QueueWorker, SubmissionJob, SubmissionRecord
+from backend.sandbox_runner import MAX_SOURCE_BYTES
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
 PROBLEMS_DIR = BASE_DIR / "tests"
 
+SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _is_safe_path_within(base_dir: Path, candidate: Path) -> bool:
+    """Ensure candidate resolves inside base_dir (prevents path traversal/symlinks)."""
+    try:
+        resolved_base = base_dir.resolve(strict=True)
+        resolved_candidate = candidate.resolve(strict=True)
+    except OSError:
+        return False
+    return resolved_candidate.is_relative_to(resolved_base)
+
 
 class SubmissionCreateRequest(BaseModel):
-    """Request payload for submitting Python code for grading."""
+    """Request payload for submitting Python code for grading with strict input bounds."""
 
-    problem_id: str = Field(..., min_length=1)
-    source_code: str = Field(..., min_length=1)
-    student_id: str = Field(default="anonymous", min_length=1)
-    reference_code: str | None = None
+    problem_id: str = Field(..., min_length=1, max_length=64)
+    source_code: str = Field(..., min_length=1, max_length=MAX_SOURCE_BYTES)
+    student_id: str = Field(default="anonymous", min_length=1, max_length=64)
+    reference_code: str | None = Field(default=None, max_length=MAX_SOURCE_BYTES)
+
+    @field_validator("problem_id", "student_id")
+    @classmethod
+    def validate_safe_identifier(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not SAFE_IDENTIFIER_RE.match(cleaned):
+            raise ValueError("Identifier must match ^[A-Za-z0-9_-]{1,64}$ (no path separators).")
+        return cleaned
+
+    @field_validator("source_code")
+    @classmethod
+    def validate_source_code(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("source_code must not be empty or whitespace-only.")
+        if len(value.encode("utf-8")) > MAX_SOURCE_BYTES:
+            raise ValueError(f"source_code exceeds {MAX_SOURCE_BYTES} byte limit.")
+        return value
+
+    @field_validator("reference_code")
+    @classmethod
+    def validate_reference_code(cls, value: str | None) -> str | None:
+        if value is not None and len(value.encode("utf-8")) > MAX_SOURCE_BYTES:
+            raise ValueError(f"reference_code exceeds {MAX_SOURCE_BYTES} byte limit.")
+        return value
 
 
 def _discover_problems(problems_dir: Path) -> list[ProblemDefinition]:
-    """Load all valid problem JSON definitions from the problems directory."""
+    """Load all valid problem JSON definitions safely contained within problems_dir."""
     if not problems_dir.exists():
         return []
     problems: list[ProblemDefinition] = []
     for json_file in sorted(problems_dir.glob("*.json")):
+        if json_file.is_symlink() or not _is_safe_path_within(problems_dir, json_file):
+            continue
         try:
-            problems.append(load_problem(json_file))
+            problem = load_problem(json_file)
+            if SAFE_IDENTIFIER_RE.match(problem.id):
+                problems.append(problem)
         except Exception:
             continue
     return problems
@@ -150,7 +192,7 @@ def create_app(
             )
 
         job = SubmissionJob(
-            student_id=payload.student_id.strip() or "anonymous",
+            student_id=payload.student_id,
             problem_id=problem.id,
             source_code=payload.source_code,
             reference_code=payload.reference_code,
@@ -170,6 +212,12 @@ def create_app(
     @application.get("/submissions/{submission_id}")
     def get_submission(submission_id: str) -> dict[str, Any]:
         """Return submission status, score, per-case outcomes, and public live diffs."""
+        if not SAFE_IDENTIFIER_RE.match(submission_id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid submission_id format.",
+            )
+
         record = active_worker.get_result(submission_id)
         if record is None:
             raise HTTPException(
@@ -224,14 +272,18 @@ def create_app(
         }
 
     if frontend_dir.exists():
+        teacher_file = (frontend_dir / "teacher.html").resolve()
+
         @application.get("/teacher")
         def serve_teacher_ui() -> FileResponse:
             """Serve the teacher/faculty grader console."""
-            return FileResponse(frontend_dir / "teacher.html")
+            if not _is_safe_path_within(frontend_dir, teacher_file):
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+            return FileResponse(teacher_file)
 
         application.mount(
             "/",
-            StaticFiles(directory=str(frontend_dir), html=True),
+            StaticFiles(directory=str(frontend_dir.resolve()), html=True),
             name="frontend",
         )
 
