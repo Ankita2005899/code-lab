@@ -2,37 +2,158 @@
 
 from __future__ import annotations
 
+import json
 import re
+import uuid
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
 from itertools import combinations
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, status
+from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from backend.diff_checker import FACULTY_REVIEW_NOTE, compare_submissions
-from backend.grader import ProblemDefinition, load_problem
+from backend.grader import ExecutionMode, GradingMode, ProblemDefinition, TestCase, load_problem
 from backend.queue_worker import QueueWorker, SubmissionJob, SubmissionRecord
 from backend.sandbox_runner import MAX_SOURCE_BYTES
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
 PROBLEMS_DIR = BASE_DIR / "tests"
+UPLOADS_DIR = BASE_DIR / "uploads"
 
 SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
+ALLOWED_IMAGE_MIME_TO_EXT = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+}
+ALLOWED_IMAGE_EXTENSIONS = frozenset(ALLOWED_IMAGE_MIME_TO_EXT.values()) | {".jpeg"}
 
 
-def _is_safe_path_within(base_dir: Path, candidate: Path) -> bool:
+def _is_safe_path_within(base_dir: Path, candidate: Path, must_exist: bool = True) -> bool:
     """Ensure candidate resolves inside base_dir (prevents path traversal/symlinks)."""
     try:
-        resolved_base = base_dir.resolve(strict=True)
-        resolved_candidate = candidate.resolve(strict=True)
+        resolved_base = base_dir.resolve(strict=must_exist)
+        resolved_candidate = candidate.resolve(strict=must_exist)
     except OSError:
         return False
     return resolved_candidate.is_relative_to(resolved_base)
+
+
+def _slugify_problem_id(title: str) -> str:
+    """Derive a safe problem identifier slug from a problem title."""
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+    return (slug[:48] or f"problem-{uuid.uuid4().hex[:6]}").strip("-")
+
+
+def _matches_image_signature(data: bytes) -> bool:
+    """Verify binary magic header matches PNG, JPEG, GIF, or WebP."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True
+    if data.startswith(b"\xff\xd8\xff"):
+        return True
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return True
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return True
+    return False
+
+
+@dataclass
+class _UploadedImageData:
+    """Normalized representation of an uploaded image from multipart form data."""
+
+    filename: str
+    content_type: str
+    data: bytes
+
+
+def _parse_multipart_stdlib(content_type: str, body: bytes) -> tuple[dict[str, str], _UploadedImageData | None]:
+    """Parse multipart/form-data using Python's stdlib email parser (offline fallback)."""
+    header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+    message = BytesParser(policy=email_default_policy).parsebytes(header_bytes + body)
+    fields: dict[str, str] = {}
+    uploaded: _UploadedImageData | None = None
+
+    if not message.is_multipart():
+        return fields, uploaded
+
+    for part in message.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        if not name:
+            continue
+        filename = part.get_filename()
+        raw_payload = part.get_payload(decode=True) or b""
+        if filename:
+            uploaded = _UploadedImageData(
+                filename=filename,
+                content_type=part.get_content_type(),
+                data=raw_payload,
+            )
+        else:
+            charset = part.get_content_charset() or "utf-8"
+            fields[name] = raw_payload.decode(charset, errors="replace")
+
+    return fields, uploaded
+
+
+def _save_uploaded_manual_image(
+    upload: _UploadedImageData,
+    problem_id: str,
+    uploads_dir: Path,
+) -> str:
+    """Validate MIME type, extension, magic bytes, and size before saving under uploads/."""
+    content_type = (upload.content_type or "").split(";")[0].strip().lower()
+    if content_type not in ALLOWED_IMAGE_MIME_TO_EXT:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported image MIME type. Allowed: PNG, JPEG, WebP, GIF.",
+        )
+
+    raw_name = Path(upload.filename or "").name
+    ext = Path(raw_name).suffix.lower() if raw_name else ALLOWED_IMAGE_MIME_TO_EXT[content_type]
+    if ext not in ALLOWED_IMAGE_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported image file extension. Allowed: .png, .jpg, .jpeg, .webp, .gif.",
+        )
+
+    payload = upload.data
+    if not payload:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded image file is empty.",
+        )
+    if len(payload) > MAX_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Uploaded image exceeds {MAX_IMAGE_BYTES // (1024 * 1024)} MB limit.",
+        )
+    if not _matches_image_signature(payload):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file contents do not match a valid PNG, JPEG, WebP, or GIF image.",
+        )
+
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    safe_ext = ".jpg" if ext == ".jpeg" else ext
+    safe_filename = f"{problem_id}_{uuid.uuid4().hex[:8]}{safe_ext}"
+    dest_path = uploads_dir / safe_filename
+    if not _is_safe_path_within(uploads_dir, dest_path, must_exist=False):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid upload path.")
+
+    dest_path.write_bytes(payload)
+    return f"/uploads/{safe_filename}"
 
 
 class SubmissionCreateRequest(BaseModel):
@@ -68,6 +189,21 @@ class SubmissionCreateRequest(BaseModel):
         return value
 
 
+class ProblemCreateRequest(BaseModel):
+    """Validated JSON schema for creating a problem via POST /problems."""
+
+    id: str | None = Field(default=None, max_length=64)
+    title: str = Field(..., min_length=1, max_length=160)
+    description: str = Field(default="", max_length=16_000)
+    starter_code: str = Field(default="", max_length=MAX_SOURCE_BYTES)
+    grading_mode: GradingMode = "test_case"
+    execution_mode: ExecutionMode = "auto_grade"
+    reference_output_note: str = Field(default="", max_length=8_000)
+    time_limit_seconds: float = Field(default=5.0, gt=0.1, le=30.0)
+    memory_limit_mb: int = Field(default=128, ge=32, le=512)
+    test_cases: list[TestCase] = Field(default_factory=list)
+
+
 def _discover_problems(problems_dir: Path) -> list[ProblemDefinition]:
     """Load all valid problem JSON definitions safely contained within problems_dir."""
     if not problems_dir.exists():
@@ -94,6 +230,10 @@ def _sanitize_problem_for_client(problem: ProblemDefinition) -> dict[str, Any]:
         "title": problem.title,
         "description": problem.description,
         "starter_code": problem.starter_code,
+        "grading_mode": problem.grading_mode,
+        "execution_mode": problem.execution_mode,
+        "manual_image_url": problem.manual_image_url,
+        "reference_output_note": problem.reference_output_note,
         "time_limit_seconds": problem.time_limit_seconds,
         "memory_limit_mb": problem.memory_limit_mb,
         "sample_cases": visible_cases,
@@ -146,10 +286,12 @@ def create_app(
     worker: QueueWorker | None = None,
     problems_dir: Path = PROBLEMS_DIR,
     frontend_dir: Path = FRONTEND_DIR,
+    uploads_dir: Path = UPLOADS_DIR,
     start_worker: bool = True,
 ) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     active_worker = worker or QueueWorker(problems_dir=problems_dir)
+    uploads_dir.mkdir(parents=True, exist_ok=True)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -164,7 +306,7 @@ def create_app(
     application = FastAPI(
         title="Sandboxed Code Lab + Live Diff Grader",
         description="Offline-friendly Python sandbox runner, queue worker, and live diff grader.",
-        version="0.1.0",
+        version="0.2.0",
         lifespan=lifespan,
     )
     application.state.worker = active_worker
@@ -179,6 +321,146 @@ def create_app(
         """List available coding problems with public sample cases."""
         problems = [_sanitize_problem_for_client(p) for p in _discover_problems(problems_dir)]
         return {"problems": problems}
+
+    @application.get("/problems/{problem_id}")
+    def get_problem(problem_id: str) -> dict[str, Any]:
+        """Return a single problem definition without leaking hidden test cases."""
+        if not SAFE_IDENTIFIER_RE.match(problem_id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid problem_id format.",
+            )
+        known_problems = {p.id: p for p in _discover_problems(problems_dir)}
+        problem = known_problems.get(problem_id)
+        if problem is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Problem '{problem_id}' not found.",
+            )
+        return _sanitize_problem_for_client(problem)
+
+    @application.post("/problems", status_code=status.HTTP_201_CREATED)
+    async def create_problem(request: Request) -> dict[str, Any]:
+        """Create a teacher problem in Test-Case Mode or Manual / Output-Only Mode."""
+        content_type = request.headers.get("content-type") or ""
+        uploaded_file: _UploadedImageData | None = None
+
+        if "multipart/form-data" in content_type.lower():
+            try:
+                form = await request.form()
+                fields = {k: str(v) for k, v in form.items() if not hasattr(v, "read")}
+                maybe_file = form.get("manual_image")
+                if maybe_file is not None and hasattr(maybe_file, "read") and getattr(maybe_file, "filename", None):
+                    raw_bytes = await maybe_file.read(MAX_IMAGE_BYTES + 1)
+                    uploaded_file = _UploadedImageData(
+                        filename=str(getattr(maybe_file, "filename", "")),
+                        content_type=str(getattr(maybe_file, "content_type", "") or ""),
+                        data=raw_bytes,
+                    )
+            except (RuntimeError, AssertionError):
+                raw_body = await request.body()
+                fields, uploaded_file = _parse_multipart_stdlib(content_type, raw_body)
+
+            raw_test_cases = (fields.get("test_cases") or "[]").strip()
+            try:
+                parsed_cases = json.loads(raw_test_cases) if raw_test_cases else []
+            except json.JSONDecodeError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Invalid test_cases JSON: {exc}",
+                ) from exc
+
+            raw_payload: dict[str, Any] = {
+                "id": fields.get("id") or None,
+                "title": fields.get("title") or "",
+                "description": fields.get("description") or "",
+                "starter_code": fields.get("starter_code") or "",
+                "grading_mode": fields.get("grading_mode") or "test_case",
+                "execution_mode": fields.get("execution_mode") or "auto_grade",
+                "reference_output_note": fields.get("reference_output_note") or "",
+                "time_limit_seconds": fields.get("time_limit_seconds") or 5.0,
+                "memory_limit_mb": fields.get("memory_limit_mb") or 128,
+                "test_cases": parsed_cases,
+            }
+        else:
+            try:
+                raw_payload = await request.json()
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Request body must be JSON or multipart/form-data.",
+                ) from exc
+
+        try:
+            req = ProblemCreateRequest.model_validate(raw_payload)
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=exc.errors(),
+            ) from exc
+
+        problem_id = (req.id or "").strip() or _slugify_problem_id(req.title)
+        if not SAFE_IDENTIFIER_RE.match(problem_id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Problem id must match ^[A-Za-z0-9_-]{1,64}$.",
+            )
+
+        existing_ids = {p.id for p in _discover_problems(problems_dir)}
+        if problem_id in existing_ids:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Problem '{problem_id}' already exists.",
+            )
+
+        manual_image_url: str | None = None
+        if uploaded_file is not None:
+            manual_image_url = _save_uploaded_manual_image(
+                uploaded_file, problem_id, uploads_dir
+            )
+
+        effective_grading_mode: GradingMode = (
+            "sandbox_review"
+            if req.grading_mode == "sandbox_review" or req.execution_mode == "sandbox_review"
+            else "test_case"
+        )
+        effective_execution_mode: ExecutionMode = (
+            "sandbox_review" if effective_grading_mode == "sandbox_review" else "auto_grade"
+        )
+
+        if effective_grading_mode == "test_case" and len(req.test_cases) == 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Test-Case Mode requires at least one test case.",
+            )
+
+        if not req.description.strip() and not manual_image_url:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Provide problem statement text and/or an uploaded lab-manual image.",
+            )
+
+        problem = ProblemDefinition(
+            id=problem_id,
+            title=req.title.strip(),
+            description=req.description.strip(),
+            starter_code=req.starter_code,
+            grading_mode=effective_grading_mode,
+            execution_mode=effective_execution_mode,
+            manual_image_url=manual_image_url,
+            reference_output_note=req.reference_output_note.strip(),
+            time_limit_seconds=req.time_limit_seconds,
+            memory_limit_mb=req.memory_limit_mb,
+            test_cases=[] if effective_grading_mode == "sandbox_review" else req.test_cases,
+        )
+
+        problems_dir.mkdir(parents=True, exist_ok=True)
+        dest_file = problems_dir / f"{problem.id}.json"
+        if not _is_safe_path_within(problems_dir, dest_file, must_exist=False):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid problem path.")
+        dest_file.write_text(problem.model_dump_json(indent=2), encoding="utf-8")
+
+        return _sanitize_problem_for_client(problem)
 
     @application.post("/submissions", status_code=status.HTTP_202_ACCEPTED)
     def submit_code(payload: SubmissionCreateRequest) -> dict[str, Any]:
@@ -196,6 +478,9 @@ def create_app(
             problem_id=problem.id,
             source_code=payload.source_code,
             reference_code=payload.reference_code,
+            grading_mode=problem.grading_mode,
+            execution_mode=problem.execution_mode,
+            reference_output_note=problem.reference_output_note,
             time_limit_seconds=problem.time_limit_seconds,
             memory_limit_mb=problem.memory_limit_mb,
             test_cases=problem.test_cases,
@@ -206,6 +491,9 @@ def create_app(
             "student_id": record.student_id,
             "problem_id": record.problem_id,
             "status": record.status,
+            "grading_mode": record.grading_mode,
+            "execution_mode": record.execution_mode,
+            "needs_faculty_review": record.needs_faculty_review,
             "created_at": record.created_at,
         }
 
@@ -231,9 +519,13 @@ def create_app(
             "student_id": record.student_id,
             "problem_id": record.problem_id,
             "status": record.status,
+            "grading_mode": record.grading_mode,
+            "execution_mode": record.execution_mode,
+            "needs_faculty_review": record.needs_faculty_review,
             "score": grade_data["score"] if grade_data else None,
             "passed": grade_data["passed"] if grade_data else None,
             "total": grade_data["total"] if grade_data else None,
+            "sandbox_output": grade_data.get("sandbox_output") if grade_data else None,
             "cases": grade_data["cases"] if grade_data else [],
             "live_diffs": {k: v.model_dump() for k, v in record.live_diffs.items()},
             "error": record.error,
@@ -254,9 +546,15 @@ def create_app(
                 "student_id": rec.student_id,
                 "problem_id": rec.problem_id,
                 "status": rec.status,
+                "grading_mode": rec.grading_mode,
+                "execution_mode": rec.execution_mode,
+                "needs_faculty_review": rec.needs_faculty_review,
                 "score": rec.grade.score if rec.grade else None,
                 "passed": rec.grade.passed if rec.grade else None,
                 "total": rec.grade.total if rec.grade else None,
+                "sandbox_output": rec.grade.sandbox_output.model_dump()
+                if rec.grade and rec.grade.sandbox_output
+                else None,
                 "source_code": rec.source_code,
                 "created_at": rec.created_at,
                 "completed_at": rec.completed_at,
@@ -270,6 +568,12 @@ def create_app(
             "top_similarity_pairs": pairs,
             "review_note": FACULTY_REVIEW_NOTE,
         }
+
+    application.mount(
+        "/uploads",
+        StaticFiles(directory=str(uploads_dir.resolve())),
+        name="uploads",
+    )
 
     if frontend_dir.exists():
         teacher_file = (frontend_dir / "teacher.html").resolve()

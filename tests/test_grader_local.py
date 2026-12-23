@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from backend.diff_checker import FACULTY_REVIEW_NOTE, compare_submissions
-from backend.grader import Grader, load_problem
+from backend.grader import Grader, ProblemDefinition, load_problem
 from backend.queue_worker import QueueWorker, SubmissionJob
 from backend.sandbox_runner import SandboxResult, SandboxRunner
 
@@ -190,3 +194,211 @@ def test_queue_worker_memory_fallback() -> None:
     assert stored.grade.score == 100.0
     assert stored.diff is not None
     assert stored.diff.similarity_score == 1.0
+
+
+def _asgi_request(
+    app,
+    method: str,
+    path: str,
+    headers: dict[str, str] | None = None,
+    body: bytes = b"",
+) -> tuple[int, dict[str, str], bytes]:
+    """Invoke a FastAPI ASGI app in-process without requiring httpx."""
+    raw_headers = [
+        (k.lower().encode("latin-1"), v.encode("latin-1"))
+        for k, v in (headers or {}).items()
+    ]
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method.upper(),
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("ascii"),
+        "query_string": b"",
+        "headers": raw_headers,
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 8000),
+    }
+
+    response_status = 500
+    response_headers: dict[str, str] = {}
+    response_body: list[bytes] = []
+
+    async def _run_asgi():
+        done = asyncio.Event()
+        sent_chunks = [body]
+
+        async def receive():
+            if sent_chunks:
+                return {"type": "http.request", "body": sent_chunks.pop(0), "more_body": False}
+            await done.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            nonlocal response_status, response_headers
+            if message["type"] == "http.response.start":
+                response_status = message["status"]
+                response_headers = {
+                    k.decode("latin-1"): v.decode("latin-1")
+                    for k, v in message.get("headers", [])
+                }
+            elif message["type"] == "http.response.body":
+                response_body.append(message.get("body", b""))
+                if not message.get("more_body", False):
+                    done.set()
+
+        await app(scope, receive, send)
+
+    asyncio.run(_run_asgi())
+    return response_status, response_headers, b"".join(response_body)
+
+
+def test_problem_builder_two_modes_and_image_upload(tmp_path: Path) -> None:
+    """Verify POST /problems (Test-Case & Manual/Image modes), GET /problems/{id}, and sandbox_review."""
+    pytest.importorskip("fastapi")
+    from backend.app import create_app
+
+    class StubRunner:
+        def run(self, source_code: str, stdin_data: str = "") -> SandboxResult:
+            return SandboxResult(status="ok", stdout="hello lab\n", stderr="", duration_ms=6.5)
+
+    problems_dir = tmp_path / "problems"
+    uploads_dir = tmp_path / "uploads"
+    frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
+    worker = QueueWorker(runner=StubRunner(), problems_dir=problems_dir, force_memory=True)
+    app = create_app(
+        worker=worker,
+        problems_dir=problems_dir,
+        frontend_dir=frontend_dir,
+        uploads_dir=uploads_dir,
+        start_worker=False,
+    )
+
+    # 1. Test-Case Mode via JSON
+    tc_payload = json.dumps(
+        {
+            "id": "multiply-two",
+            "title": "Multiply Two Numbers",
+            "description": "Multiply two integers.",
+            "grading_mode": "test_case",
+            "test_cases": [
+                {"name": "public_1", "stdin": "3 4\n", "expected_stdout": "12\n", "hidden": False},
+                {"name": "secret_1", "stdin": "9 9\n", "expected_stdout": "81\n", "hidden": True},
+            ],
+        }
+    ).encode("utf-8")
+    status_code, _, body = _asgi_request(
+        app,
+        "POST",
+        "/problems",
+        headers={"content-type": "application/json"},
+        body=tc_payload,
+    )
+    assert status_code == 201
+    created_tc = json.loads(body)
+    assert created_tc["grading_mode"] == "test_case"
+    assert created_tc["total_test_cases"] == 2
+    assert created_tc["hidden_test_cases"] == 1
+    assert len(created_tc["sample_cases"]) == 1
+
+    # 2. GET /problems/{id} omits hidden cases and blocks traversal
+    status_get, _, get_body = _asgi_request(app, "GET", "/problems/multiply-two")
+    assert status_get == 200
+    fetched = json.loads(get_body)
+    assert fetched["id"] == "multiply-two"
+    assert len(fetched["sample_cases"]) == 1
+
+    status_bad, _, _ = _asgi_request(app, "GET", "/problems/bad..id")
+    assert status_bad == 400
+
+    # 3. Manual / Output-Only Mode with uploaded PNG lab-manual image via multipart/form-data
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    boundary = "----CodeLabBoundary123"
+    multipart_body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="title"\r\n\r\nLab Manual Print Task\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="grading_mode"\r\n\r\nsandbox_review\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="execution_mode"\r\n\r\nsandbox_review\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="reference_output_note"\r\n\r\nhello lab\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="manual_image"; filename="sheet.png"\r\n'
+        f"Content-Type: image/png\r\n\r\n"
+    ).encode("utf-8") + png_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+
+    status_img, _, img_body = _asgi_request(
+        app,
+        "POST",
+        "/problems",
+        headers={"content-type": f"multipart/form-data; boundary={boundary}"},
+        body=multipart_body,
+    )
+    assert status_img == 201
+    created_manual = json.loads(img_body)
+    assert created_manual["grading_mode"] == "sandbox_review"
+    assert created_manual["execution_mode"] == "sandbox_review"
+    assert created_manual["manual_image_url"].startswith("/uploads/")
+    assert created_manual["reference_output_note"] == "hello lab"
+
+    # Uploaded image is served statically
+    status_static, static_headers, static_bytes = _asgi_request(
+        app, "GET", created_manual["manual_image_url"]
+    )
+    assert status_static == 200
+    assert static_bytes == png_bytes
+    assert "image/png" in static_headers.get("content-type", "")
+
+    # 4. Reject spoofed non-image bytes claiming to be image/png
+    bad_multipart = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="title"\r\n\r\nBad Image Test\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="grading_mode"\r\n\r\nsandbox_review\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="manual_image"; filename="fake.png"\r\n'
+        f"Content-Type: image/png\r\n\r\n"
+        f"<script>alert(1)</script>\r\n"
+        f"--{boundary}--\r\n"
+    ).encode("utf-8")
+    status_spoof, _, _ = _asgi_request(
+        app,
+        "POST",
+        "/problems",
+        headers={"content-type": f"multipart/form-data; boundary={boundary}"},
+        body=bad_multipart,
+    )
+    assert status_spoof == 400
+
+    # 5. Submitting to sandbox_review problem executes in sandbox and flags for review
+    sub_payload = json.dumps(
+        {
+            "problem_id": created_manual["id"],
+            "student_id": "carol",
+            "source_code": "print('hello lab')\n",
+        }
+    ).encode("utf-8")
+    status_sub, _, sub_body = _asgi_request(
+        app,
+        "POST",
+        "/submissions",
+        headers={"content-type": "application/json"},
+        body=sub_payload,
+    )
+    assert status_sub == 202
+    sub_id = json.loads(sub_body)["submission_id"]
+    processed = worker.process_next()
+    assert processed is not None
+    assert processed.needs_faculty_review is True
+
+    status_poll, _, poll_body = _asgi_request(app, "GET", f"/submissions/{sub_id}")
+    assert status_poll == 200
+    polled = json.loads(poll_body)
+    assert polled["needs_faculty_review"] is True
+    assert polled["execution_mode"] == "sandbox_review"
+    assert polled["score"] is None
+    assert polled["sandbox_output"]["stdout"] == "hello lab\n"
+

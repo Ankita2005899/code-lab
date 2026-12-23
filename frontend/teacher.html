@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Code Lab — Faculty Live Diff Dashboard</title>
+  <title>Code Lab — Faculty Live Diff &amp; Problem Builder</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -19,13 +19,109 @@
   </header>
 
   <main class="faculty-layout">
-    <section class="panel" style="--stagger-index: 0;">
+    <section class="panel builder-panel" style="--stagger-index: 0;">
+      <div class="panel-header">
+        <div>
+          <h2>Teacher Problem Builder</h2>
+          <p class="muted">Create structured test-case challenges or manual / lab-image review tasks.</p>
+        </div>
+        <div class="mode-toggle" role="group" aria-label="Grading mode toggle">
+          <button id="mode-test-case-btn" type="button" class="mode-btn active" data-mode="test_case">
+            Test-Case Mode (LeetCode-style)
+          </button>
+          <button id="mode-sandbox-review-btn" type="button" class="mode-btn" data-mode="sandbox_review">
+            Manual / Output-Only Mode
+          </button>
+        </div>
+      </div>
+
+      <form id="problem-builder-form" class="sample-list">
+        <div class="builder-grid">
+          <div class="form-field">
+            <label for="pb-title">Problem Title</label>
+            <input id="pb-title" class="field-input" type="text" required placeholder="e.g. Reverse a Linked List" />
+          </div>
+          <div class="form-field">
+            <label for="pb-id">Problem ID (Optional Slug)</label>
+            <input id="pb-id" class="field-input" type="text" placeholder="auto-generated-from-title" />
+          </div>
+          <div class="form-field">
+            <label for="pb-time">Time Limit (sec)</label>
+            <input id="pb-time" class="field-input" type="number" min="0.5" max="30" step="0.5" value="3.0" />
+          </div>
+          <div class="form-field">
+            <label for="pb-memory">Memory Limit (MB)</label>
+            <input id="pb-memory" class="field-input" type="number" min="32" max="512" step="32" value="128" />
+          </div>
+        </div>
+
+        <div class="builder-grid">
+          <div class="form-field">
+            <label for="pb-description">Problem Statement Text (Text and/or Lab Image)</label>
+            <textarea
+              id="pb-description"
+              class="field-textarea"
+              placeholder="Describe the task, input format, and constraints..."
+            ></textarea>
+          </div>
+          <div class="form-field">
+            <label for="pb-starter">Starter Python Code (Optional)</label>
+            <textarea
+              id="pb-starter"
+              class="field-textarea mono"
+              placeholder="# Starter template shown to students"
+            ></textarea>
+          </div>
+        </div>
+
+        <div class="builder-grid">
+          <div class="form-field">
+            <label for="pb-image">Lab-Manual Image (PNG, JPEG, WebP, GIF — max 5 MB)</label>
+            <div class="control-group">
+              <input id="pb-image" class="field-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" />
+              <button id="pb-clear-image" type="button" class="btn secondary" style="display: none;">Clear Image</button>
+            </div>
+            <img id="pb-image-preview" class="manual-image-preview" alt="Lab manual preview" style="display: none;" />
+          </div>
+
+          <div id="sandbox-review-fields" class="form-field" style="display: none;">
+            <label for="pb-ref-note">Sample / Reference Output Note (Optional)</label>
+            <textarea
+              id="pb-ref-note"
+              class="field-textarea mono"
+              placeholder="Optional sample output or grading rubric note for sandbox_review..."
+            ></textarea>
+            <p class="muted">
+              Execution mode is set to <code>sandbox_review</code>: student code runs safely in Docker and is flagged for faculty review.
+            </p>
+          </div>
+        </div>
+
+        <div id="test-case-builder" class="sample-list">
+          <div class="panel-header">
+            <h3>Structured Test Cases</h3>
+            <button id="add-case-btn" type="button" class="btn secondary">+ Add Test Case</button>
+          </div>
+          <div id="test-cases-container" class="sample-list"></div>
+        </div>
+
+        <div id="builder-feedback" class="alert-feedback" style="display: none;"></div>
+
+        <div class="panel-header">
+          <span id="active-mode-summary" class="meta-chip">Mode: Test-Case Auto-Grade</span>
+          <button id="create-problem-btn" type="submit" class="btn primary">Create Problem</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel" style="--stagger-index: 1;">
       <div class="panel-header">
         <h2>Live Student Submissions</h2>
         <div class="control-group">
           <select id="status-filter" class="field-select" aria-label="Filter by status">
             <option value="all">All Statuses</option>
             <option value="completed">Completed</option>
+            <option value="review">Needs Review</option>
             <option value="running">Running</option>
             <option value="queued">Queued</option>
             <option value="failed">Failed</option>
@@ -59,7 +155,7 @@
               <th>Student</th>
               <th>Problem</th>
               <th>Status</th>
-              <th>Score</th>
+              <th>Score / Mode</th>
               <th>Action</th>
             </tr>
           </thead>
@@ -73,7 +169,7 @@
     </section>
 
     <div class="right-column">
-      <section class="panel" style="--stagger-index: 1;">
+      <section class="panel" style="--stagger-index: 2;">
         <div class="panel-header">
           <h2>Top Similarity Pairs</h2>
           <span class="meta-chip">AST / Token Review</span>
@@ -88,7 +184,7 @@
         </div>
       </section>
 
-      <section class="panel" style="--stagger-index: 2;">
+      <section class="panel" style="--stagger-index: 3;">
         <h2>Manual Pair Comparison</h2>
         <p class="muted">Select any two submissions to inspect side-by-side.</p>
         <div class="control-group">
@@ -126,8 +222,8 @@
           </div>
         </div>
 
-        <div>
-          <h3>Block &amp; Unified Diff Summary</h3>
+        <div class="diff-reveal">
+          <h3>Block &amp; Unified Diff / Sandbox Summary</h3>
           <pre id="modal-unified-diff" class="terminal-box" style="margin-top: 0.4rem;"></pre>
         </div>
       </div>
@@ -135,6 +231,27 @@
   </div>
 
   <script>
+    const modeTestCaseBtn = document.getElementById("mode-test-case-btn");
+    const modeSandboxReviewBtn = document.getElementById("mode-sandbox-review-btn");
+    const testCaseBuilder = document.getElementById("test-case-builder");
+    const sandboxReviewFields = document.getElementById("sandbox-review-fields");
+    const activeModeSummary = document.getElementById("active-mode-summary");
+    const testCasesContainer = document.getElementById("test-cases-container");
+    const addCaseBtn = document.getElementById("add-case-btn");
+    const problemBuilderForm = document.getElementById("problem-builder-form");
+    const pbTitle = document.getElementById("pb-title");
+    const pbId = document.getElementById("pb-id");
+    const pbTime = document.getElementById("pb-time");
+    const pbMemory = document.getElementById("pb-memory");
+    const pbDescription = document.getElementById("pb-description");
+    const pbStarter = document.getElementById("pb-starter");
+    const pbImage = document.getElementById("pb-image");
+    const pbClearImage = document.getElementById("pb-clear-image");
+    const pbImagePreview = document.getElementById("pb-image-preview");
+    const pbRefNote = document.getElementById("pb-ref-note");
+    const builderFeedback = document.getElementById("builder-feedback");
+    const createProblemBtn = document.getElementById("create-problem-btn");
+
     const statusFilter = document.getElementById("status-filter");
     const searchFilter = document.getElementById("search-filter");
     const autoRefreshCheckbox = document.getElementById("auto-refresh");
@@ -157,6 +274,8 @@
     const paneBCode = document.getElementById("pane-b-code");
     const modalUnifiedDiff = document.getElementById("modal-unified-diff");
 
+    let builderMode = "test_case";
+    let caseCounter = 0;
     let allSubmissions = [];
     let allPairs = [];
     let refreshTimer = null;
@@ -168,12 +287,170 @@
         .replace(/>/g, "&gt;");
     }
 
+    function setBuilderMode(mode) {
+      builderMode = mode;
+      const isTestCase = mode === "test_case";
+      modeTestCaseBtn.classList.toggle("active", isTestCase);
+      modeSandboxReviewBtn.classList.toggle("active", !isTestCase);
+      testCaseBuilder.style.display = isTestCase ? "grid" : "none";
+      sandboxReviewFields.style.display = isTestCase ? "none" : "flex";
+      activeModeSummary.textContent = isTestCase
+        ? "Mode: Test-Case Auto-Grade"
+        : "Mode: Manual / Output-Only (sandbox_review)";
+    }
+
+    function addTestCaseRow(initial = {}) {
+      caseCounter += 1;
+      const row = document.createElement("div");
+      row.className = "test-case-row";
+      row.innerHTML = `
+        <div class="form-field">
+          <label>Name</label>
+          <input class="field-input tc-name" type="text" value="${escapeHtml(initial.name || `case_${caseCounter}`)}" />
+        </div>
+        <div class="form-field">
+          <label>stdin</label>
+          <textarea class="field-textarea mono tc-stdin" style="min-height: 54px;" placeholder="input">${escapeHtml(initial.stdin || "")}</textarea>
+        </div>
+        <div class="form-field">
+          <label>expected_stdout</label>
+          <textarea class="field-textarea mono tc-expected" style="min-height: 54px;" placeholder="expected output">${escapeHtml(initial.expected_stdout || "")}</textarea>
+        </div>
+        <label class="muted" style="display: inline-flex; align-items: center; gap: 0.35rem; margin-top: 1.45rem;">
+          <input class="tc-visible" type="checkbox" ${initial.hidden ? "" : "checked"} />
+          Visible to students
+        </label>
+        <button type="button" class="btn secondary remove-case-btn" style="margin-top: 1.2rem;">Remove</button>
+      `;
+      row.querySelector(".remove-case-btn").addEventListener("click", () => {
+        row.remove();
+      });
+      testCasesContainer.appendChild(row);
+    }
+
+    function showBuilderFeedback(message, kind) {
+      builderFeedback.textContent = message;
+      builderFeedback.className = `alert-feedback ${kind}`;
+      builderFeedback.style.display = "block";
+    }
+
+    pbImage.addEventListener("change", () => {
+      const file = pbImage.files && pbImage.files[0];
+      if (!file) {
+        pbImagePreview.style.display = "none";
+        pbClearImage.style.display = "none";
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        pbImagePreview.src = ev.target.result;
+        pbImagePreview.style.display = "block";
+        pbClearImage.style.display = "inline-flex";
+      };
+      reader.readAsDataURL(file);
+    });
+
+    pbClearImage.addEventListener("click", () => {
+      pbImage.value = "";
+      pbImagePreview.src = "";
+      pbImagePreview.style.display = "none";
+      pbClearImage.style.display = "none";
+    });
+
+    modeTestCaseBtn.addEventListener("click", () => setBuilderMode("test_case"));
+    modeSandboxReviewBtn.addEventListener("click", () => setBuilderMode("sandbox_review"));
+    addCaseBtn.addEventListener("click", () => addTestCaseRow());
+
+    problemBuilderForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      builderFeedback.style.display = "none";
+
+      const title = pbTitle.value.trim();
+      const description = pbDescription.value.trim();
+      const hasFile = Boolean(pbImage.files && pbImage.files[0]);
+
+      if (!title) {
+        showBuilderFeedback("Please enter a problem title.", "error");
+        return;
+      }
+      if (!description && !hasFile) {
+        showBuilderFeedback("Provide problem statement text and/or upload a lab-manual image.", "error");
+        return;
+      }
+
+      const testCases = [];
+      if (builderMode === "test_case") {
+        document.querySelectorAll("#test-cases-container .test-case-row").forEach((row, idx) => {
+          const name = row.querySelector(".tc-name").value.trim() || `case_${idx + 1}`;
+          const stdin = row.querySelector(".tc-stdin").value;
+          const expected = row.querySelector(".tc-expected").value;
+          const visible = row.querySelector(".tc-visible").checked;
+          testCases.push({
+            name,
+            stdin,
+            expected_stdout: expected,
+            hidden: !visible,
+          });
+        });
+        if (testCases.length === 0) {
+          showBuilderFeedback("Test-Case Mode requires at least one test case.", "error");
+          return;
+        }
+      }
+
+      const formData = new FormData();
+      if (pbId.value.trim()) formData.append("id", pbId.value.trim());
+      formData.append("title", title);
+      formData.append("description", description);
+      formData.append("starter_code", pbStarter.value);
+      formData.append("grading_mode", builderMode);
+      formData.append("execution_mode", builderMode === "sandbox_review" ? "sandbox_review" : "auto_grade");
+      formData.append("reference_output_note", pbRefNote.value);
+      formData.append("time_limit_seconds", pbTime.value || "3.0");
+      formData.append("memory_limit_mb", pbMemory.value || "128");
+      formData.append("test_cases", JSON.stringify(testCases));
+      if (hasFile) {
+        formData.append("manual_image", pbImage.files[0]);
+      }
+
+      createProblemBtn.disabled = true;
+      try {
+        const res = await fetch("/problems", {
+          method: "POST",
+          body: formData,
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          const detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+          throw new Error(detail || `HTTP ${res.status}`);
+        }
+        showBuilderFeedback(
+          `Created "${data.title}" (${data.id}) in ${data.grading_mode} mode.`,
+          "success"
+        );
+        pbId.value = "";
+        pbTitle.value = "";
+        pbDescription.value = "";
+        pbStarter.value = "";
+        pbRefNote.value = "";
+        pbClearImage.click();
+      } catch (err) {
+        showBuilderFeedback(`Could not create problem: ${err.message}`, "error");
+      } finally {
+        createProblemBtn.disabled = false;
+      }
+    });
+
     function renderSubmissionsTable() {
       const wantedStatus = statusFilter.value;
       const query = searchFilter.value.trim().toLowerCase();
 
       const filtered = allSubmissions.filter((sub) => {
-        if (wantedStatus !== "all" && sub.status !== wantedStatus) return false;
+        if (wantedStatus === "review") {
+          if (!sub.needs_faculty_review) return false;
+        } else if (wantedStatus !== "all" && sub.status !== wantedStatus) {
+          return false;
+        }
         if (query) {
           const hay = `${sub.submission_id} ${sub.student_id} ${sub.problem_id}`.toLowerCase();
           if (!hay.includes(query)) return false;
@@ -181,14 +458,16 @@
         return true;
       });
 
-      const completed = allSubmissions.filter((s) => s.status === "completed" && s.score !== null);
+      const autoCompleted = allSubmissions.filter((s) => s.status === "completed" && s.score !== null);
       const avgScore =
-        completed.length > 0
-          ? (completed.reduce((acc, s) => acc + Number(s.score || 0), 0) / completed.length).toFixed(1)
+        autoCompleted.length > 0
+          ? (autoCompleted.reduce((acc, s) => acc + Number(s.score || 0), 0) / autoCompleted.length).toFixed(1)
           : "--";
+      const reviewCount = allSubmissions.filter((s) => s.needs_faculty_review).length;
       facultyStats.innerHTML = `
         <span class="meta-chip">Total: ${allSubmissions.length}</span>
-        <span class="meta-chip">Completed: ${completed.length}</span>
+        <span class="meta-chip">Completed: ${allSubmissions.filter((s) => s.status === "completed").length}</span>
+        <span class="meta-chip">Needs Review: ${reviewCount}</span>
         <span class="meta-chip">Avg Score: ${avgScore}${avgScore === "--" ? "" : "%"}</span>
       `;
 
@@ -200,16 +479,21 @@
 
       submissionsTbody.innerHTML = filtered
         .map((sub) => {
+          const isReview = Boolean(sub.needs_faculty_review);
+          const statusClass = isReview && sub.status === "completed" ? "review" : sub.status;
+          const statusLabel = isReview && sub.status === "completed" ? "review" : sub.status;
           const scoreText =
             sub.score !== null && sub.score !== undefined
               ? `${sub.score}% (${sub.passed}/${sub.total})`
+              : sub.execution_mode === "sandbox_review"
+              ? "sandbox_review"
               : "--";
           return `
             <tr>
               <td class="case-name">${escapeHtml(sub.submission_id)}</td>
               <td>${escapeHtml(sub.student_id)}</td>
               <td class="case-meta">${escapeHtml(sub.problem_id)}</td>
-              <td><span class="status-pill ${escapeHtml(sub.status)}">${escapeHtml(sub.status)}</span></td>
+              <td><span class="status-pill ${escapeHtml(statusClass)}">${escapeHtml(statusLabel)}</span></td>
               <td class="case-meta">${escapeHtml(scoreText)}</td>
               <td>
                 <button type="button" class="btn secondary pick-sub-btn" data-id="${escapeHtml(sub.submission_id)}">
@@ -226,6 +510,15 @@
           const id = btn.getAttribute("data-id");
           const sub = allSubmissions.find((s) => s.submission_id === id);
           if (!sub) return;
+          const sandboxSummary = sub.sandbox_output
+            ? [
+                `Status: ${sub.sandbox_output.status} (${sub.sandbox_output.duration_ms} ms)`,
+                `--- stdout ---\n${sub.sandbox_output.stdout || "(empty)"}`,
+                sub.sandbox_output.stderr ? `--- stderr ---\n${sub.sandbox_output.stderr}` : "",
+              ]
+                .filter(Boolean)
+                .join("\n\n")
+            : "";
           openDiffModal({
             labelA: `${sub.student_id} (${sub.submission_id})`,
             codeA: sub.source_code || "",
@@ -234,8 +527,8 @@
               ? (allSubmissions.find((s) => s.submission_id === compareBSelect.value)?.source_code || "")
               : sub.source_code || "",
             similarityPercent: null,
-            flagged: false,
-            unifiedDiff: [],
+            flagged: Boolean(sub.needs_faculty_review),
+            unifiedDiff: sandboxSummary ? [sandboxSummary] : [],
             reviewNote: reviewNoteBanner.textContent,
           });
         });
@@ -364,8 +657,8 @@
           similarityPercent >= 90 ? "high" : flagged ? "flagged" : ""
         }`.trim();
       } else {
-        modalSimilarityBadge.textContent = "Side-by-Side Inspection";
-        modalSimilarityBadge.className = "similarity-badge";
+        modalSimilarityBadge.textContent = flagged ? "Sandbox Review Inspection" : "Side-by-Side Inspection";
+        modalSimilarityBadge.className = `similarity-badge ${flagged ? "flagged" : ""}`.trim();
       }
 
       modalReviewNote.textContent =
@@ -447,6 +740,7 @@
     }
     autoRefreshCheckbox.addEventListener("change", configureAutoRefresh);
 
+    addTestCaseRow({ name: "sample_1", stdin: "2 3\n", expected_stdout: "5\n", hidden: false });
     fetchFacultyData();
     configureAutoRefresh();
   </script>

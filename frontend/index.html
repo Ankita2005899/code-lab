@@ -27,6 +27,7 @@
 
       <h3 id="problem-title">Loading problem...</h3>
       <div class="meta-row">
+        <span id="mode-chip" class="meta-chip">Mode: --</span>
         <span id="time-limit-chip" class="meta-chip">Time limit: --</span>
         <span id="memory-limit-chip" class="meta-chip">Memory: --</span>
         <span id="test-count-chip" class="meta-chip">Tests: --</span>
@@ -36,7 +37,17 @@
         Loading problem instructions...
       </div>
 
-      <h3>Sample Test Cases</h3>
+      <div id="manual-image-wrap" class="card" style="display: none;">
+        <h3>Lab Manual Sheet</h3>
+        <img id="manual-image-el" class="manual-image-preview" alt="Lab manual sheet" style="margin-top: 0.5rem;" />
+      </div>
+
+      <div id="reference-note-wrap" class="card" style="display: none;">
+        <h3>Reference Output Note</h3>
+        <pre id="reference-note-el" class="io-block" style="margin-top: 0.45rem;"></pre>
+      </div>
+
+      <h3 id="sample-cases-heading">Sample Test Cases</h3>
       <div id="sample-cases" class="sample-list">
         <p class="muted">No sample test cases loaded yet.</p>
       </div>
@@ -98,9 +109,15 @@
     const problemSelect = document.getElementById("problem-select");
     const problemTitle = document.getElementById("problem-title");
     const problemDescription = document.getElementById("problem-description");
+    const modeChip = document.getElementById("mode-chip");
     const timeLimitChip = document.getElementById("time-limit-chip");
     const memoryLimitChip = document.getElementById("memory-limit-chip");
     const testCountChip = document.getElementById("test-count-chip");
+    const manualImageWrap = document.getElementById("manual-image-wrap");
+    const manualImageEl = document.getElementById("manual-image-el");
+    const referenceNoteWrap = document.getElementById("reference-note-wrap");
+    const referenceNoteEl = document.getElementById("reference-note-el");
+    const sampleCasesHeading = document.getElementById("sample-cases-heading");
     const sampleCasesEl = document.getElementById("sample-cases");
     const studentIdInput = document.getElementById("student-id");
     const codeEditor = document.getElementById("code-editor");
@@ -129,18 +146,52 @@
       statusBadge.className = `status-pill ${cssClass}`.trim();
     }
 
-    function selectProblem(problemId) {
-      const problem = problemsById[problemId];
+    async function selectProblem(problemId) {
+      let problem = problemsById[problemId];
       if (!problem) return;
+      try {
+        const detailRes = await fetch(`/problems/${encodeURIComponent(problemId)}`);
+        if (detailRes.ok) {
+          problem = await detailRes.json();
+          problemsById[problemId] = problem;
+        }
+      } catch (_err) {
+        // Keep cached summary if detail refresh fails
+      }
       activeProblem = problem;
+      const isReviewMode = problem.grading_mode === "sandbox_review" || problem.execution_mode === "sandbox_review";
       problemTitle.textContent = problem.title;
-      problemDescription.textContent = problem.description;
+      problemDescription.textContent = problem.description || "Follow the attached lab manual sheet.";
+      modeChip.textContent = isReviewMode ? "Mode: Manual / Sandbox Review" : "Mode: Test-Case Auto-Grade";
       timeLimitChip.textContent = `Time limit: ${problem.time_limit_seconds}s`;
       memoryLimitChip.textContent = `Memory: ${problem.memory_limit_mb} MB`;
-      testCountChip.textContent = `Tests: ${problem.total_test_cases} (${problem.hidden_test_cases} hidden)`;
+      testCountChip.textContent = isReviewMode
+        ? "Evaluation: Faculty Review"
+        : `Tests: ${problem.total_test_cases} (${problem.hidden_test_cases} hidden)`;
       codeEditor.value = problem.starter_code || "";
 
-      if (problem.sample_cases && problem.sample_cases.length > 0) {
+      if (problem.manual_image_url) {
+        manualImageEl.src = problem.manual_image_url;
+        manualImageWrap.style.display = "block";
+      } else {
+        manualImageEl.src = "";
+        manualImageWrap.style.display = "none";
+      }
+
+      if (problem.reference_output_note) {
+        referenceNoteEl.textContent = problem.reference_output_note;
+        referenceNoteWrap.style.display = "block";
+      } else {
+        referenceNoteEl.textContent = "";
+        referenceNoteWrap.style.display = "none";
+      }
+
+      if (isReviewMode) {
+        sampleCasesHeading.style.display = "none";
+        sampleCasesEl.innerHTML =
+          '<p class="muted">Manual / Output-Only mode: your code runs safely in the sandbox and its output is sent for faculty review.</p>';
+      } else if (problem.sample_cases && problem.sample_cases.length > 0) {
+        sampleCasesHeading.style.display = "block";
         sampleCasesEl.innerHTML = problem.sample_cases
           .map(
             (tc, idx) => `
@@ -156,6 +207,7 @@
           )
           .join("");
       } else {
+        sampleCasesHeading.style.display = "block";
         sampleCasesEl.innerHTML = '<p class="muted">No public sample test cases.</p>';
       }
     }
@@ -191,7 +243,16 @@
       const totalMs = cases.reduce((sum, c) => sum + (Number(c.duration_ms) || 0), 0);
       execTimeReadout.textContent = `${totalMs.toFixed(1)} ms`;
 
-      if (submission.score !== null && submission.score !== undefined) {
+      const isReviewMode =
+        submission.grading_mode === "sandbox_review" ||
+        submission.execution_mode === "sandbox_review" ||
+        submission.needs_faculty_review;
+
+      if (isReviewMode) {
+        setStatus(submission.status === "failed" ? "failed" : "review", submission.status === "failed" ? "failed" : "review");
+        scoreReadout.textContent = "Pending Faculty Review";
+        passedReadout.textContent = "Sandbox Check";
+      } else if (submission.score !== null && submission.score !== undefined) {
         scoreReadout.textContent = `${submission.score}%`;
         passedReadout.textContent = `${submission.passed}/${submission.total}`;
       } else {
@@ -204,6 +265,28 @@
         errorBanner.textContent = submission.error;
       } else {
         errorBanner.style.display = "none";
+      }
+
+      if (isReviewMode && submission.sandbox_output) {
+        const out = submission.sandbox_output;
+        const okRun = out.status === "ok";
+        resultsGrid.innerHTML = `
+          <article class="case-card ${okRun ? "review-card" : "fail"}" style="--stagger-index: 0;">
+            <div class="case-header">
+              <span class="case-name">sandbox_review</span>
+              <span class="status-pill ${okRun ? "review" : "fail"}">${escapeHtml(okRun ? "REVIEW" : out.status.toUpperCase())}</span>
+            </div>
+            <div class="case-meta">
+              <span>Flagged for faculty review</span> &bull;
+              <span>${Number(out.duration_ms || 0).toFixed(1)} ms</span>
+            </div>
+            <div class="diff-reveal">
+              <pre class="io-block"><strong>stdout:</strong>\n${escapeHtml(out.stdout || "(no output)")}</pre>
+              ${out.stderr ? `<pre class="io-block"><strong>stderr:</strong>\n${escapeHtml(out.stderr)}</pre>` : ""}
+            </div>
+          </article>
+        `;
+        return;
       }
 
       if (cases.length === 0) {

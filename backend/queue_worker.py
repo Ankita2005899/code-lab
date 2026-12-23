@@ -23,8 +23,10 @@ from backend.diff_checker import (
     compute_diff,
 )
 from backend.grader import (
+    ExecutionMode,
     GradeReport,
     Grader,
+    GradingMode,
     ProblemDefinition,
     TestCase,
     load_problem,
@@ -48,6 +50,9 @@ class SubmissionJob(BaseModel):
     source_code: str
     reference_code: str | None = None
     problem_path: str | None = None
+    grading_mode: GradingMode = "test_case"
+    execution_mode: ExecutionMode = "auto_grade"
+    reference_output_note: str = ""
     test_cases: list[TestCase] | None = None
     time_limit_seconds: float = 5.0
     memory_limit_mb: int = 128
@@ -61,6 +66,9 @@ class SubmissionRecord(BaseModel):
     student_id: str = "anonymous"
     problem_id: str
     status: JobStatus = "queued"
+    grading_mode: GradingMode = "test_case"
+    execution_mode: ExecutionMode = "auto_grade"
+    needs_faculty_review: bool = False
     source_code: str = ""
     grade: GradeReport | None = None
     diff: SubmissionDiffReport | None = None
@@ -159,6 +167,9 @@ class QueueWorker:
             student_id=job.student_id,
             problem_id=job.problem_id,
             status="queued",
+            grading_mode=job.grading_mode,
+            execution_mode=job.execution_mode,
+            needs_faculty_review=(job.grading_mode == "sandbox_review" or job.execution_mode == "sandbox_review"),
             source_code=job.source_code,
         )
         self._register_submission_id(job.submission_id)
@@ -223,10 +234,27 @@ class QueueWorker:
         return None
 
     def _resolve_problem(self, job: SubmissionJob) -> ProblemDefinition:
+        if job.grading_mode == "sandbox_review" or job.execution_mode == "sandbox_review":
+            return ProblemDefinition(
+                id=job.problem_id,
+                title=job.problem_id,
+                description=job.problem_id,
+                grading_mode="sandbox_review",
+                execution_mode="sandbox_review",
+                reference_output_note=job.reference_output_note,
+                time_limit_seconds=job.time_limit_seconds,
+                memory_limit_mb=job.memory_limit_mb,
+                test_cases=job.test_cases or [],
+            )
+
         if job.test_cases is not None:
             return ProblemDefinition(
                 id=job.problem_id,
                 title=job.problem_id,
+                description=job.problem_id,
+                grading_mode=job.grading_mode,
+                execution_mode=job.execution_mode,
+                reference_output_note=job.reference_output_note,
                 time_limit_seconds=job.time_limit_seconds,
                 memory_limit_mb=job.memory_limit_mb,
                 test_cases=job.test_cases,
@@ -269,6 +297,9 @@ class QueueWorker:
             student_id=job.student_id,
             problem_id=job.problem_id,
             status="running",
+            grading_mode=job.grading_mode,
+            execution_mode=job.execution_mode,
+            needs_faculty_review=(job.grading_mode == "sandbox_review" or job.execution_mode == "sandbox_review"),
             source_code=job.source_code,
             created_at=created_at,
         )
@@ -279,14 +310,15 @@ class QueueWorker:
             grade_report = self.grader.grade_problem(problem, job.source_code)
 
             live_diffs: dict[str, DiffResult] = {}
-            for outcome in grade_report.cases:
-                if not outcome.hidden and outcome.expected_stdout is not None:
-                    live_diffs[outcome.name] = compute_diff(
-                        expected=outcome.expected_stdout,
-                        actual=outcome.actual_stdout or "",
-                        label_expected=f"{outcome.name}:expected",
-                        label_actual=f"{outcome.name}:actual",
-                    )
+            if problem.grading_mode != "sandbox_review":
+                for outcome in grade_report.cases:
+                    if not outcome.hidden and outcome.expected_stdout is not None:
+                        live_diffs[outcome.name] = compute_diff(
+                            expected=outcome.expected_stdout,
+                            actual=outcome.actual_stdout or "",
+                            label_expected=f"{outcome.name}:expected",
+                            label_actual=f"{outcome.name}:actual",
+                        )
 
             diff_report: SubmissionDiffReport | None = None
             if job.reference_code is not None:
@@ -311,6 +343,9 @@ class QueueWorker:
                 student_id=job.student_id,
                 problem_id=job.problem_id,
                 status="completed",
+                grading_mode=problem.grading_mode,
+                execution_mode=problem.execution_mode,
+                needs_faculty_review=grade_report.needs_faculty_review,
                 source_code=job.source_code,
                 grade=grade_report,
                 diff=diff_report,
@@ -326,6 +361,9 @@ class QueueWorker:
                 student_id=job.student_id,
                 problem_id=job.problem_id,
                 status="failed",
+                grading_mode=job.grading_mode,
+                execution_mode=job.execution_mode,
+                needs_faculty_review=(job.grading_mode == "sandbox_review" or job.execution_mode == "sandbox_review"),
                 source_code=job.source_code,
                 error=str(exc),
                 created_at=created_at,
