@@ -12,6 +12,12 @@
       <span class="badge">OFFLINE SANDBOX</span>
       <h1>Sandboxed Code Lab</h1>
     </div>
+    <div class="control-group">
+      <span id="exam-timer-chip" class="meta-chip">Exam Timer: 30:00</span>
+      <span id="lock-status-pill" class="status-pill passed">Unlocked</span>
+      <button id="timer-toggle-btn" type="button" class="btn secondary">Start Timer</button>
+      <button id="lock-toggle-btn" type="button" class="btn secondary">Lock Editor</button>
+    </div>
     <nav class="nav-links">
       <a href="/" class="active">Student Lab</a>
       <a href="/teacher">Faculty Console</a>
@@ -47,10 +53,8 @@
         <pre id="reference-note-el" class="io-block" style="margin-top: 0.45rem;"></pre>
       </div>
 
-      <h3 id="sample-cases-heading">Sample Test Cases</h3>
-      <div id="sample-cases" class="sample-list">
-        <p class="muted">No sample test cases loaded yet.</p>
-      </div>
+      <h3 id="sample-cases-heading" style="display: none;">Sample Test Cases</h3>
+      <div id="sample-cases" class="sample-list" style="display: none;"></div>
     </section>
 
     <div class="right-column">
@@ -78,6 +82,14 @@
           aria-label="Python source code editor"
           placeholder="# Write your Python solution here..."
         ></textarea>
+
+        <div class="status-bar">
+          <div class="readout-group">
+            <span>Tab-Focus Audit: <span id="focus-count-readout" class="readout-value">0</span> switches</span>
+          </div>
+          <button id="clear-audit-btn" type="button" class="btn secondary">Clear Audit Log</button>
+        </div>
+        <pre id="focus-audit-log" class="io-block" style="max-height: 110px; overflow-y: auto;">[Audit] Session active — editor focused.</pre>
       </section>
 
       <section class="panel results-panel" style="--stagger-index: 2;">
@@ -119,6 +131,15 @@
     const referenceNoteEl = document.getElementById("reference-note-el");
     const sampleCasesHeading = document.getElementById("sample-cases-heading");
     const sampleCasesEl = document.getElementById("sample-cases");
+
+    const examTimerChip = document.getElementById("exam-timer-chip");
+    const lockStatusPill = document.getElementById("lock-status-pill");
+    const timerToggleBtn = document.getElementById("timer-toggle-btn");
+    const lockToggleBtn = document.getElementById("lock-toggle-btn");
+    const focusCountReadout = document.getElementById("focus-count-readout");
+    const focusAuditLog = document.getElementById("focus-audit-log");
+    const clearAuditBtn = document.getElementById("clear-audit-btn");
+
     const studentIdInput = document.getElementById("student-id");
     const codeEditor = document.getElementById("code-editor");
     const resetBtn = document.getElementById("reset-btn");
@@ -134,6 +155,15 @@
     let activeProblem = null;
     let pollTimer = null;
 
+    // Exam timer, lock/unlock, and tab-focus audit state
+    const DEFAULT_EXAM_SECONDS = 30 * 60;
+    let remainingSeconds = DEFAULT_EXAM_SECONDS;
+    let examTimerInterval = null;
+    let isLocked = false;
+    let focusBlurCount = 0;
+    let lastAuditTimestamp = 0;
+    const auditEntries = ["[Audit] Session active — editor focused."];
+
     function escapeHtml(text) {
       return String(text ?? "")
         .replace(/&/g, "&amp;")
@@ -145,6 +175,101 @@
       statusBadge.textContent = statusText;
       statusBadge.className = `status-pill ${cssClass}`.trim();
     }
+
+    function formatDuration(totalSeconds) {
+      const mins = String(Math.floor(totalSeconds / 60)).padStart(2, "0");
+      const secs = String(totalSeconds % 60).padStart(2, "0");
+      return `${mins}:${secs}`;
+    }
+
+    function updateTimerDisplay() {
+      examTimerChip.textContent = `Exam Timer: ${formatDuration(remainingSeconds)}`;
+    }
+
+    function setLockedState(locked, reason = "") {
+      isLocked = locked;
+      codeEditor.readOnly = locked;
+      resetBtn.disabled = locked;
+      runGradeBtn.disabled = locked;
+      lockStatusPill.textContent = locked ? "Locked" : "Unlocked";
+      lockStatusPill.className = `status-pill ${locked ? "failed" : "passed"}`;
+      lockToggleBtn.textContent = locked ? "Unlock Editor" : "Lock Editor";
+      if (reason) {
+        appendAuditEvent(reason);
+      }
+    }
+
+    function appendAuditEvent(message) {
+      const stamp = new Date().toLocaleTimeString([], { hour12: false });
+      auditEntries.push(`[${stamp}] ${message}`);
+      if (auditEntries.length > 50) auditEntries.shift();
+      focusAuditLog.textContent = auditEntries.join("\n");
+      focusAuditLog.scrollTop = focusAuditLog.scrollHeight;
+    }
+
+    function recordFocusLoss(sourceLabel) {
+      const now = Date.now();
+      if (now - lastAuditTimestamp < 400) return;
+      lastAuditTimestamp = now;
+      focusBlurCount += 1;
+      focusCountReadout.textContent = String(focusBlurCount);
+      appendAuditEvent(`Tab/window focus lost (${sourceLabel}) — total switches: ${focusBlurCount}`);
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        recordFocusLoss("visibility hidden");
+      } else {
+        appendAuditEvent("Tab returned to foreground.");
+      }
+    });
+
+    window.addEventListener("blur", () => {
+      recordFocusLoss("window blur");
+    });
+
+    timerToggleBtn.addEventListener("click", () => {
+      if (examTimerInterval) {
+        clearInterval(examTimerInterval);
+        examTimerInterval = null;
+        timerToggleBtn.textContent = "Resume Timer";
+        appendAuditEvent(`Exam timer paused at ${formatDuration(remainingSeconds)}.`);
+        return;
+      }
+
+      if (remainingSeconds <= 0) {
+        remainingSeconds = DEFAULT_EXAM_SECONDS;
+        updateTimerDisplay();
+        setLockedState(false, "Exam timer reset to 30:00 — editor unlocked.");
+      }
+
+      timerToggleBtn.textContent = "Pause Timer";
+      appendAuditEvent("Exam timer started.");
+      examTimerInterval = setInterval(() => {
+        if (remainingSeconds > 0) {
+          remainingSeconds -= 1;
+          updateTimerDisplay();
+        }
+        if (remainingSeconds <= 0) {
+          clearInterval(examTimerInterval);
+          examTimerInterval = null;
+          timerToggleBtn.textContent = "Restart Timer";
+          setLockedState(true, "Exam timer expired (00:00) — editor automatically locked.");
+        }
+      }, 1000);
+    });
+
+    lockToggleBtn.addEventListener("click", () => {
+      setLockedState(!isLocked, !isLocked ? "Editor locked by student/proctor." : "Editor unlocked.");
+    });
+
+    clearAuditBtn.addEventListener("click", () => {
+      focusBlurCount = 0;
+      focusCountReadout.textContent = "0";
+      auditEntries.length = 0;
+      auditEntries.push("[Audit] Log cleared — editor active.");
+      focusAuditLog.textContent = auditEntries[0];
+    });
 
     async function selectProblem(problemId) {
       let problem = problemsById[problemId];
@@ -159,16 +284,26 @@
         // Keep cached summary if detail refresh fails
       }
       activeProblem = problem;
-      const isReviewMode = problem.grading_mode === "sandbox_review" || problem.execution_mode === "sandbox_review";
+      const isManualMode =
+        problem.grading_mode === "sandbox_review" || problem.execution_mode === "sandbox_review";
+
       problemTitle.textContent = problem.title;
-      problemDescription.textContent = problem.description || "Follow the attached lab manual sheet.";
-      modeChip.textContent = isReviewMode ? "Mode: Manual / Sandbox Review" : "Mode: Test-Case Auto-Grade";
+      modeChip.textContent = isManualMode ? "Mode: Manual Review" : "Mode: Test-Case Mode";
       timeLimitChip.textContent = `Time limit: ${problem.time_limit_seconds}s`;
       memoryLimitChip.textContent = `Memory: ${problem.memory_limit_mb} MB`;
-      testCountChip.textContent = isReviewMode
-        ? "Evaluation: Faculty Review"
+      testCountChip.textContent = isManualMode
+        ? "Evaluation: Manual Review"
         : `Tests: ${problem.total_test_cases} (${problem.hidden_test_cases} hidden)`;
       codeEditor.value = problem.starter_code || "";
+
+      // Render only the problem fields allowed/provided by the teacher
+      if (problem.description && problem.description.trim()) {
+        problemDescription.textContent = problem.description;
+        problemDescription.style.display = "block";
+      } else {
+        problemDescription.textContent = "";
+        problemDescription.style.display = "none";
+      }
 
       if (problem.manual_image_url) {
         manualImageEl.src = problem.manual_image_url;
@@ -178,7 +313,7 @@
         manualImageWrap.style.display = "none";
       }
 
-      if (problem.reference_output_note) {
+      if (problem.reference_output_note && problem.reference_output_note.trim()) {
         referenceNoteEl.textContent = problem.reference_output_note;
         referenceNoteWrap.style.display = "block";
       } else {
@@ -186,19 +321,20 @@
         referenceNoteWrap.style.display = "none";
       }
 
-      if (isReviewMode) {
+      if (isManualMode) {
         sampleCasesHeading.style.display = "none";
-        sampleCasesEl.innerHTML =
-          '<p class="muted">Manual / Output-Only mode: your code runs safely in the sandbox and its output is sent for faculty review.</p>';
+        sampleCasesEl.style.display = "none";
+        sampleCasesEl.innerHTML = "";
       } else if (problem.sample_cases && problem.sample_cases.length > 0) {
         sampleCasesHeading.style.display = "block";
+        sampleCasesEl.style.display = "grid";
         sampleCasesEl.innerHTML = problem.sample_cases
           .map(
             (tc, idx) => `
               <div class="case-card" style="--stagger-index: ${idx};">
                 <div class="case-header">
                   <span class="case-name">${escapeHtml(tc.name)}</span>
-                  <span class="case-meta">Public</span>
+                  <span class="case-meta">Visible Case</span>
                 </div>
                 <pre class="io-block"><strong>stdin:</strong>\n${escapeHtml(tc.stdin)}</pre>
                 <pre class="io-block"><strong>expected:</strong>\n${escapeHtml(tc.expected_stdout)}</pre>
@@ -207,8 +343,9 @@
           )
           .join("");
       } else {
-        sampleCasesHeading.style.display = "block";
-        sampleCasesEl.innerHTML = '<p class="muted">No public sample test cases.</p>';
+        sampleCasesHeading.style.display = "none";
+        sampleCasesEl.style.display = "none";
+        sampleCasesEl.innerHTML = "";
       }
     }
 
@@ -249,13 +386,20 @@
         submission.needs_faculty_review;
 
       if (isReviewMode) {
-        setStatus(submission.status === "failed" ? "failed" : "review", submission.status === "failed" ? "failed" : "review");
-        scoreReadout.textContent = "Pending Faculty Review";
-        passedReadout.textContent = "Sandbox Check";
+        if (submission.status === "failed") {
+          setStatus("Failed", "failed");
+        } else {
+          setStatus("Submitted for Manual Review", "review");
+        }
+        scoreReadout.textContent = "Pending Review";
+        passedReadout.textContent = "Manual Mode";
       } else if (submission.score !== null && submission.score !== undefined) {
+        const allPassed = Number(submission.passed) === Number(submission.total) && Number(submission.total) > 0;
+        setStatus(`Passed ${submission.passed}/${submission.total}`, allPassed ? "passed" : "failed");
         scoreReadout.textContent = `${submission.score}%`;
         passedReadout.textContent = `${submission.passed}/${submission.total}`;
       } else {
+        setStatus(submission.status || "failed", submission.status || "failed");
         scoreReadout.textContent = "--";
         passedReadout.textContent = "--";
       }
@@ -274,10 +418,10 @@
           <article class="case-card ${okRun ? "review-card" : "fail"}" style="--stagger-index: 0;">
             <div class="case-header">
               <span class="case-name">sandbox_review</span>
-              <span class="status-pill ${okRun ? "review" : "fail"}">${escapeHtml(okRun ? "REVIEW" : out.status.toUpperCase())}</span>
+              <span class="status-pill ${okRun ? "review" : "fail"}">${escapeHtml(okRun ? "Submitted for Manual Review" : out.status.toUpperCase())}</span>
             </div>
             <div class="case-meta">
-              <span>Flagged for faculty review</span> &bull;
+              <span>Sandbox execution finished</span> &bull;
               <span>${Number(out.duration_ms || 0).toFixed(1)} ms</span>
             </div>
             <div class="diff-reveal">
@@ -339,17 +483,18 @@
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
 
-        setStatus(data.status, data.status);
         if (data.status === "completed" || data.status === "failed") {
           clearInterval(pollTimer);
           pollTimer = null;
-          runGradeBtn.disabled = false;
+          if (!isLocked) runGradeBtn.disabled = false;
           renderResults(data);
+        } else {
+          setStatus(data.status, data.status);
         }
       } catch (err) {
         clearInterval(pollTimer);
         pollTimer = null;
-        runGradeBtn.disabled = false;
+        if (!isLocked) runGradeBtn.disabled = false;
         setStatus("error", "failed");
         errorBanner.style.display = "block";
         errorBanner.textContent = `Polling failed: ${err.message}`;
@@ -357,7 +502,7 @@
     }
 
     async function submitCode() {
-      if (!activeProblem) return;
+      if (!activeProblem || isLocked) return;
       const sourceCode = codeEditor.value;
       if (!sourceCode.trim()) {
         errorBanner.style.display = "block";
@@ -376,7 +521,7 @@
       scoreReadout.textContent = "--";
       passedReadout.textContent = "--";
       execTimeReadout.textContent = "-- ms";
-      resultsGrid.innerHTML = '<p class="muted">Running tests inside isolated Docker sandbox...</p>';
+      resultsGrid.innerHTML = '<p class="muted">Running inside isolated Docker sandbox...</p>';
 
       try {
         const res = await fetch("/submissions", {
@@ -396,7 +541,7 @@
         pollTimer = setInterval(() => pollSubmission(data.submission_id), 400);
         pollSubmission(data.submission_id);
       } catch (err) {
-        runGradeBtn.disabled = false;
+        if (!isLocked) runGradeBtn.disabled = false;
         setStatus("failed", "failed");
         errorBanner.style.display = "block";
         errorBanner.textContent = `Submission error: ${err.message}`;
@@ -404,7 +549,7 @@
     }
 
     codeEditor.addEventListener("keydown", (e) => {
-      if (e.key === "Tab") {
+      if (e.key === "Tab" && !isLocked) {
         e.preventDefault();
         const start = codeEditor.selectionStart;
         const end = codeEditor.selectionEnd;
@@ -416,10 +561,11 @@
 
     problemSelect.addEventListener("change", (e) => selectProblem(e.target.value));
     resetBtn.addEventListener("click", () => {
-      if (activeProblem) codeEditor.value = activeProblem.starter_code || "";
+      if (activeProblem && !isLocked) codeEditor.value = activeProblem.starter_code || "";
     });
     runGradeBtn.addEventListener("click", submitCode);
 
+    updateTimerDisplay();
     loadProblems();
   </script>
 </body>
