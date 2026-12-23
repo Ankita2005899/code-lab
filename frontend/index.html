@@ -19,7 +19,7 @@
   </header>
 
   <main class="lab-layout">
-    <section class="panel problem-panel">
+    <section class="panel problem-panel" style="--stagger-index: 0;">
       <div class="panel-header">
         <h2>Problem Statement</h2>
         <select id="problem-select" class="field-select" aria-label="Select problem"></select>
@@ -43,7 +43,7 @@
     </section>
 
     <div class="right-column">
-      <section class="panel editor-panel">
+      <section class="panel editor-panel" style="--stagger-index: 1;">
         <div class="panel-header">
           <h2>Python Editor</h2>
           <div class="control-group">
@@ -69,7 +69,7 @@
         ></textarea>
       </section>
 
-      <section class="panel results-panel">
+      <section class="panel results-panel" style="--stagger-index: 2;">
         <div class="panel-header">
           <h2>Grading Results</h2>
           <span id="status-badge" class="status-pill">Idle</span>
@@ -143,8 +143,8 @@
       if (problem.sample_cases && problem.sample_cases.length > 0) {
         sampleCasesEl.innerHTML = problem.sample_cases
           .map(
-            (tc) => `
-              <div class="case-card">
+            (tc, idx) => `
+              <div class="case-card" style="--stagger-index: ${idx};">
                 <div class="case-header">
                   <span class="case-name">${escapeHtml(tc.name)}</span>
                   <span class="case-meta">Public</span>
@@ -213,9 +213,9 @@
 
       const liveDiffs = submission.live_diffs || {};
       resultsGrid.innerHTML = cases
-        .map((c) => {
+        .map((c, idx) => {
           const stateClass = c.passed ? "pass" : "fail";
-          const pillLabel = c.passed ? "PASS" : `FAIL (${c.status.toUpperCase()})`;
+          const pillLabel = c.passed ? "PASSED" : `FAIL (${c.status.toUpperCase()})`;
           const diffObj = liveDiffs[c.name];
           let detailsHtml = "";
 
@@ -224,15 +224,17 @@
           } else if (!c.passed) {
             const diffLines = diffObj && diffObj.unified_diff ? diffObj.unified_diff.join("") : "";
             detailsHtml = `
-              <pre class="io-block"><strong>expected:</strong>\n${escapeHtml(c.expected_stdout)}</pre>
-              <pre class="io-block"><strong>actual:</strong>\n${escapeHtml(c.actual_stdout)}</pre>
-              ${c.stderr ? `<pre class="io-block"><strong>stderr:</strong>\n${escapeHtml(c.stderr)}</pre>` : ""}
-              ${diffLines ? `<pre class="io-block"><strong>live diff:</strong>\n${escapeHtml(diffLines)}</pre>` : ""}
+              <div class="diff-reveal">
+                <pre class="io-block"><strong>expected:</strong>\n${escapeHtml(c.expected_stdout)}</pre>
+                <pre class="io-block"><strong>actual:</strong>\n${escapeHtml(c.actual_stdout)}</pre>
+                ${c.stderr ? `<pre class="io-block"><strong>stderr:</strong>\n${escapeHtml(c.stderr)}</pre>` : ""}
+                ${diffLines ? `<pre class="io-block"><strong>live diff:</strong>\n${escapeHtml(diffLines)}</pre>` : ""}
+              </div>
             `;
           }
 
           return `
-            <article class="case-card ${stateClass}">
+            <article class="case-card ${stateClass}" style="--stagger-index: ${idx};">
               <div class="case-header">
                 <span class="case-name">${escapeHtml(c.name)}</span>
                 <span class="status-pill ${stateClass}">${escapeHtml(pillLabel)}</span>

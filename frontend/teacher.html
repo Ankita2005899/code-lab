@@ -19,7 +19,7 @@
   </header>
 
   <main class="faculty-layout">
-    <section class="panel">
+    <section class="panel" style="--stagger-index: 0;">
       <div class="panel-header">
         <h2>Live Student Submissions</h2>
         <div class="control-group">
@@ -73,7 +73,7 @@
     </section>
 
     <div class="right-column">
-      <section class="panel">
+      <section class="panel" style="--stagger-index: 1;">
         <div class="panel-header">
           <h2>Top Similarity Pairs</h2>
           <span class="meta-chip">AST / Token Review</span>
@@ -88,7 +88,7 @@
         </div>
       </section>
 
-      <section class="panel">
+      <section class="panel" style="--stagger-index: 2;">
         <h2>Manual Pair Comparison</h2>
         <p class="muted">Select any two submissions to inspect side-by-side.</p>
         <div class="control-group">
@@ -273,11 +273,18 @@
         .map((pair, idx) => {
           const badgeClass =
             pair.similarity_percent >= 90 ? "high" : pair.flagged ? "flagged" : "";
+          const cardClass = pair.flagged ? "review-card" : "";
+          const reviewBadge = pair.flagged
+            ? '<span class="status-pill review">Review</span>'
+            : '<span class="status-pill passed">Normal</span>';
           return `
-            <article class="case-card ${pair.flagged ? "fail" : ""}">
+            <article class="case-card ${cardClass}" style="--stagger-index: ${idx};">
               <div class="case-header">
                 <span class="case-name">${escapeHtml(pair.student_a)} vs ${escapeHtml(pair.student_b)}</span>
-                <span class="similarity-badge ${badgeClass}">${Number(pair.similarity_percent).toFixed(1)}%</span>
+                <div class="actions">
+                  ${reviewBadge}
+                  <span class="similarity-badge ${badgeClass}">${Number(pair.similarity_percent).toFixed(1)}%</span>
+                </div>
               </div>
               <div class="case-meta">
                 ${escapeHtml(pair.problem_id)} &bull;
