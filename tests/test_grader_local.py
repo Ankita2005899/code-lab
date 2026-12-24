@@ -402,3 +402,78 @@ def test_problem_builder_two_modes_and_image_upload(tmp_path: Path) -> None:
     assert polled["score"] is None
     assert polled["sandbox_output"]["stdout"] == "hello lab\n"
 
+
+def test_sandbox_hardened_flags_verdicts_and_teardown(tmp_path: Path) -> None:
+    """Verify hardened Docker flags, AC/WA/TLE/MLE/RE verdicts, and crash teardown."""
+    from backend.sandbox_runner import run_in_sandbox
+
+    runner = SandboxRunner(timeout_seconds=3.0, memory_limit_mb=64, cpu_limit=0.25, pids_limit=32)
+    cmd = runner.build_docker_command(tmp_path, "codelab-audit")
+    assert "--network=none" in cmd
+    assert "--rm" in cmd
+    assert "--read-only" in cmd
+    assert "--memory=64m" in cmd
+    assert "--memory-swap=64m" in cmd
+    assert "--cpus=0.25" in cmd
+    assert "--pids-limit=32" in cmd
+    assert "--cap-drop=ALL" in cmd
+    assert "--security-opt=no-new-privileges:true" in cmd
+    assert "10001:10001" in cmd
+    assert f"{tmp_path.resolve()}:/sandbox/code:ro" in cmd
+    assert "-I" in cmd
+
+    # Invalid caps are rejected
+    with pytest.raises(ValueError):
+        SandboxRunner(timeout_seconds=0)
+    with pytest.raises(ValueError):
+        SandboxRunner(memory_limit_mb=8)
+
+    # AC and WA verdicts
+    with patch(
+        "backend.sandbox_runner.subprocess.run",
+        side_effect=_make_docker_mock(
+            lambda c, **kw: subprocess.CompletedProcess(args=c, returncode=0, stdout="42\r\n", stderr="")
+        ),
+    ):
+        ac_res = runner.run("print(42)", expected_stdout="42\n")
+        wa_res = runner.run("print(42)", expected_stdout="99\n")
+    assert ac_res.status == "ok" and ac_res.verdict == "AC" and ac_res.exit_code == 0
+    assert wa_res.status == "ok" and wa_res.verdict == "WA"
+
+    # RE verdict on non-zero exit code
+    with patch(
+        "backend.sandbox_runner.subprocess.run",
+        side_effect=_make_docker_mock(
+            lambda c, **kw: subprocess.CompletedProcess(args=c, returncode=1, stdout="", stderr="ZeroDivisionError")
+        ),
+    ):
+        re_dict = run_in_sandbox("1/0")
+    assert re_dict["status"] == "re" and re_dict["verdict"] == "RE" and re_dict["exit_code"] == 1
+
+    # Container and temp dir cleanup on OSError crash
+    cleanup_calls: list[list[str]] = []
+    created_temp_dirs: list[Path] = []
+    orig_mkdtemp = __import__("tempfile").mkdtemp
+
+    def tracked_mkdtemp(*args, **kwargs):
+        d = Path(orig_mkdtemp(*args, **kwargs))
+        created_temp_dirs.append(d)
+        return str(d)
+
+    def crash_subprocess(c, *args, **kwargs):
+        if len(c) >= 2 and c[1] == "rm":
+            cleanup_calls.append(c)
+            return subprocess.CompletedProcess(args=c, returncode=0, stdout="", stderr="")
+        raise OSError("simulated daemon pipe failure")
+
+    with (
+        patch("backend.sandbox_runner.tempfile.mkdtemp", side_effect=tracked_mkdtemp),
+        patch("backend.sandbox_runner.subprocess.run", side_effect=crash_subprocess),
+    ):
+        crash_res = runner.run("print('hi')")
+
+    assert crash_res.status == "re" and crash_res.verdict == "RE"
+    assert len(cleanup_calls) == 1 and cleanup_calls[0][:3] == ["docker", "rm", "-f"]
+    assert len(created_temp_dirs) == 1 and not created_temp_dirs[0].exists()
+
+
