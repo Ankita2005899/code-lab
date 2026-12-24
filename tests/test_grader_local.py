@@ -477,3 +477,169 @@ def test_sandbox_hardened_flags_verdicts_and_teardown(tmp_path: Path) -> None:
     assert len(created_temp_dirs) == 1 and not created_temp_dirs[0].exists()
 
 
+def test_queue_priority_fifo_retry_fallback_and_concurrent_polling(tmp_path: Path) -> None:
+    """Verify deterministic FIFO/priority order, retries/error states, Redis fallback, and concurrent polling."""
+    pytest.importorskip("fastapi")
+    import concurrent.futures
+    from backend.app import create_app
+
+    class FlakyThenOkRunner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def run(self, source_code: str, stdin_data: str = "") -> SandboxResult:
+            self.calls += 1
+            if "FLAKY_ONCE" in source_code and self.calls == 1:
+                raise RuntimeError("transient sandbox pipe glitch")
+            if "ALWAYS_CRASH" in source_code:
+                raise RuntimeError("persistent sandbox error")
+            a, b = map(int, stdin_data.split())
+            return SandboxResult(status="ok", stdout=f"{a + b}\n", stderr="", duration_ms=3.0)
+
+    # 1. Clean offline/LAN fallback when Redis port is unreachable
+    worker = QueueWorker(
+        redis_url="redis://127.0.0.1:6399/0",
+        runner=FlakyThenOkRunner(),
+        force_memory=False,
+    )
+    assert worker.backend_mode == "memory"
+    assert worker.fallback_reason is not None
+
+    # 2. Deterministic FIFO + priority ordering
+    worker.enqueue(SubmissionJob(submission_id="fifo-1", student_id="s1", priority=0, source_code="a,b=map(int,input().split())\nprint(a+b)"))
+    worker.enqueue(SubmissionJob(submission_id="fifo-2", student_id="s2", priority=0, source_code="a,b=map(int,input().split())\nprint(a+b)"))
+    worker.enqueue(SubmissionJob(submission_id="prio-1", student_id="s3", priority=5, source_code="a,b=map(int,input().split())\nprint(a+b)"))
+
+    assert worker.queue_depth() == 3
+    assert worker.queue_position("prio-1") == 1
+    assert worker.queue_position("fifo-1") == 2
+    assert worker.queue_position("fifo-2") == 3
+
+    order = [worker.process_next().submission_id for _ in range(3)]
+    assert order == ["prio-1", "fifo-1", "fifo-2"]
+    assert worker.queue_depth() == 0
+
+    # 3. Retry on transient error -> retrying -> completed
+    flaky_runner = FlakyThenOkRunner()
+    retry_worker = QueueWorker(runner=flaky_runner, force_memory=True)
+    retry_worker.enqueue(
+        SubmissionJob(
+            submission_id="retry-ok",
+            student_id="s4",
+            source_code="# FLAKY_ONCE\na,b=map(int,input().split())\nprint(a+b)",
+            max_retries=2,
+        )
+    )
+    first_pass = retry_worker.process_next()
+    assert first_pass is not None
+    assert first_pass.status == "retrying"
+    assert first_pass.error_code == "RETRY_SCHEDULED"
+    assert first_pass.attempt == 2
+    assert len(first_pass.retry_history) == 1
+
+    second_pass = retry_worker.process_next()
+    assert second_pass is not None
+    assert second_pass.status == "completed"
+    assert second_pass.attempt == 2
+
+    # 4. Exhausted retries -> failed with MAX_RETRIES_EXCEEDED
+    always_crash_worker = QueueWorker(runner=FlakyThenOkRunner(), force_memory=True)
+    always_crash_worker.enqueue(
+        SubmissionJob(
+            submission_id="retry-fail",
+            student_id="s5",
+            source_code="# ALWAYS_CRASH",
+            max_retries=1,
+        )
+    )
+    assert always_crash_worker.process_next().status == "retrying"
+    exhausted = always_crash_worker.process_next()
+    assert exhausted is not None
+    assert exhausted.status == "failed"
+    assert exhausted.error_code == "MAX_RETRIES_EXCEEDED"
+
+    # 5. Permanent error (missing problem) fails immediately without retry
+    always_crash_worker.enqueue(
+        SubmissionJob(
+            submission_id="bad-prob",
+            student_id="s6",
+            problem_id="nonexistent-problem",
+            source_code="print(1)",
+            max_retries=2,
+        )
+    )
+    perm_fail = always_crash_worker.process_next()
+    assert perm_fail is not None
+    assert perm_fail.status == "failed"
+    assert perm_fail.error_code == "PROBLEM_NOT_FOUND"
+
+    # 6. FastAPI live polling, retry endpoint, and concurrent student submissions
+    class FastStubRunner:
+        def run(self, source_code: str, stdin_data: str = "") -> SandboxResult:
+            a, b = map(int, stdin_data.split())
+            return SandboxResult(status="ok", stdout=f"{a + b}\n", stderr="", duration_ms=1.5)
+
+    problems_dir = Path(__file__).resolve().parent
+    api_worker = QueueWorker(runner=FastStubRunner(), problems_dir=problems_dir, force_memory=True)
+    app = create_app(
+        worker=api_worker,
+        problems_dir=problems_dir,
+        uploads_dir=tmp_path / "uploads",
+        start_worker=False,
+    )
+
+    health_status, health_headers, health_body = _asgi_request(app, "GET", "/health")
+    assert health_status == 200
+    assert health_headers.get("cache-control") == "no-store"
+    health_json = json.loads(health_body)
+    assert health_json["fallback_active"] is True
+    assert health_json["queue_backend"] == "memory"
+
+    # Concurrent enqueue from 10 students
+    def submit_student(idx: int) -> str:
+        payload = json.dumps(
+            {
+                "problem_id": "sum-two-numbers",
+                "student_id": f"concurrent-{idx}",
+                "source_code": "a,b=map(int,input().split())\nprint(a+b)\n",
+            }
+        ).encode("utf-8")
+        sc, _, body = _asgi_request(
+            app, "POST", "/submissions", headers={"content-type": "application/json"}, body=payload
+        )
+        assert sc == 202
+        return json.loads(body)["submission_id"]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+        sub_ids = list(pool.map(submit_student, range(10)))
+
+    assert api_worker.queue_depth() == 10
+
+    # Retrying an already queued submission returns 409 Conflict
+    sc_conflict, _, _ = _asgi_request(app, "POST", f"/submissions/{sub_ids[0]}/retry")
+    assert sc_conflict == 409
+
+    # Poll queued item -> includes queue_position and no-store header
+    sc_poll_q, poll_headers, poll_q_body = _asgi_request(app, "GET", f"/submissions/{sub_ids[0]}")
+    assert sc_poll_q == 200
+    assert poll_headers.get("cache-control") == "no-store"
+    assert json.loads(poll_q_body)["status"] == "queued"
+
+    while api_worker.process_next() is not None:
+        pass
+
+    for sid in sub_ids:
+        sc_done, _, done_body = _asgi_request(app, "GET", f"/submissions/{sid}")
+        assert sc_done == 200
+        done_json = json.loads(done_body)
+        assert done_json["status"] == "completed"
+        assert done_json["score"] == 100.0
+        assert done_json["queue_position"] is None
+
+    # Manual retry after completion re-queues cleanly
+    sc_retry, _, retry_body = _asgi_request(app, "POST", f"/submissions/{sub_ids[0]}/retry")
+    assert sc_retry == 202
+    assert json.loads(retry_body)["status"] == "queued"
+
+
+

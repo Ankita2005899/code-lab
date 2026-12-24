@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import heapq
 import os
 import threading
 import time
 import uuid
-from collections import deque
 from pathlib import Path
 from typing import Any, Literal
 
@@ -14,7 +14,7 @@ try:
     import redis
 except ImportError:  # Allow in-memory fallback even when redis package isn't installed
     redis = None  # type: ignore[assignment]
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from backend.diff_checker import (
     DiffResult,
@@ -37,8 +37,9 @@ REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 QUEUE_NAME = os.getenv("CODE_LAB_QUEUE", "code_lab:jobs")
 RESULT_PREFIX = os.getenv("CODE_LAB_RESULT_PREFIX", "code_lab:result")
 DEFAULT_PROBLEMS_DIR = Path(__file__).resolve().parent.parent / "tests"
+DEFAULT_MAX_RETRIES = 2
 
-JobStatus = Literal["queued", "running", "completed", "failed"]
+JobStatus = Literal["queued", "retrying", "running", "completed", "failed"]
 
 
 class SubmissionJob(BaseModel):
@@ -56,6 +57,10 @@ class SubmissionJob(BaseModel):
     test_cases: list[TestCase] | None = None
     time_limit_seconds: float = 5.0
     memory_limit_mb: int = 128
+    priority: int = Field(default=0, ge=0, le=10)
+    attempt: int = Field(default=1, ge=1)
+    max_retries: int = Field(default=DEFAULT_MAX_RETRIES, ge=0, le=5)
+    enqueued_seq: int = Field(default=0, ge=0)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -69,17 +74,23 @@ class SubmissionRecord(BaseModel):
     grading_mode: GradingMode = "test_case"
     execution_mode: ExecutionMode = "auto_grade"
     needs_faculty_review: bool = False
+    priority: int = 0
+    attempt: int = 1
+    max_retries: int = DEFAULT_MAX_RETRIES
     source_code: str = ""
     grade: GradeReport | None = None
     diff: SubmissionDiffReport | None = None
     live_diffs: dict[str, DiffResult] = Field(default_factory=dict)
+    error_code: str | None = None
     error: str | None = None
+    retry_history: list[str] = Field(default_factory=list)
     created_at: float = Field(default_factory=time.time)
+    updated_at: float = Field(default_factory=time.time)
     completed_at: float | None = None
 
 
 class QueueWorker:
-    """Queue worker using Redis when available, with an in-memory fallback."""
+    """Priority + FIFO queue worker using Redis when available, with an offline/LAN memory fallback."""
 
     def __init__(
         self,
@@ -97,25 +108,37 @@ class QueueWorker:
         self.grader = Grader(runner=runner)
 
         self._lock = threading.Lock()
-        self._memory_queue: deque[str] = deque()
+        self._seq_counter = 0
+        # Min-heap items: (-priority, seq, submission_id, job_json)
+        self._memory_heap: list[tuple[int, int, str, str]] = []
         self._memory_results: dict[str, str] = {}
+        self._memory_jobs: dict[str, str] = {}
         self._memory_order: list[str] = []
         self._redis_client: Any | None = None
+        self._fallback_reason: str | None = "Forced in-memory mode." if force_memory else None
         self._stop_event = threading.Event()
         self._worker_thread: threading.Thread | None = None
 
         if not force_memory:
-            self._redis_client = self._try_connect_redis(redis_url)
+            client, err = self._try_connect_redis(redis_url)
+            self._redis_client = client
+            if client is None and err:
+                self._fallback_reason = err
 
     @property
     def backend_mode(self) -> Literal["redis", "memory"]:
         """Return whether the worker is actively using Redis or the in-memory fallback."""
         return "redis" if self._redis_client is not None else "memory"
 
+    @property
+    def fallback_reason(self) -> str | None:
+        """Return why the worker is using in-memory fallback, if applicable."""
+        return self._fallback_reason
+
     @staticmethod
-    def _try_connect_redis(redis_url: str) -> Any | None:
+    def _try_connect_redis(redis_url: str) -> tuple[Any | None, str | None]:
         if redis is None:
-            return None
+            return None, "redis package is not installed; using in-memory fallback."
         try:
             client = redis.Redis.from_url(
                 redis_url,
@@ -124,68 +147,224 @@ class QueueWorker:
                 socket_timeout=1.0,
             )
             client.ping()
-            return client
-        except Exception:
-            return None
+            return client, None
+        except Exception as exc:
+            return None, f"Redis unavailable ({exc}); using in-memory fallback."
+
+    def _switch_to_memory(self, exc: Exception) -> None:
+        self._redis_client = None
+        self._fallback_reason = f"Redis connection lost ({exc}); fell back to in-memory queue."
 
     def _result_key(self, submission_id: str) -> str:
         return f"{self.result_prefix}:{submission_id}"
 
+    def _job_key(self, submission_id: str) -> str:
+        return f"{self.result_prefix}:job:{submission_id}"
+
     def _index_key(self) -> str:
         return f"{self.result_prefix}:ids"
 
+    def _pq_key(self) -> str:
+        return f"{self.queue_name}:pq"
+
+    def _seq_key(self) -> str:
+        return f"{self.queue_name}:seq"
+
+    @staticmethod
+    def _priority_score(priority: int, seq: int) -> float:
+        """Encode (-priority, seq) into a monotonic float score for Redis ZSET."""
+        return float((-priority * 1_000_000_000) + seq)
+
+    def _next_sequence(self) -> int:
+        if self._redis_client is not None:
+            try:
+                return int(self._redis_client.incr(self._seq_key()))
+            except Exception as exc:
+                self._switch_to_memory(exc)
+
+        with self._lock:
+            self._seq_counter += 1
+            return self._seq_counter
+
     def _save_record(self, record: SubmissionRecord) -> None:
+        record.updated_at = time.time()
         payload = record.model_dump_json()
         if self._redis_client is not None:
             try:
                 self._redis_client.set(self._result_key(record.submission_id), payload)
                 return
-            except Exception:
-                self._redis_client = None
+            except Exception as exc:
+                self._switch_to_memory(exc)
 
         with self._lock:
-            if record.submission_id not in self._memory_results:
+            if record.submission_id not in self._memory_order:
                 self._memory_order.append(record.submission_id)
             self._memory_results[record.submission_id] = payload
+
+    def _save_job_snapshot(self, job: SubmissionJob) -> None:
+        payload = job.model_dump_json()
+        if self._redis_client is not None:
+            try:
+                self._redis_client.set(self._job_key(job.submission_id), payload)
+                return
+            except Exception as exc:
+                self._switch_to_memory(exc)
+
+        with self._lock:
+            self._memory_jobs[job.submission_id] = payload
+
+    def _load_job_snapshot(self, submission_id: str) -> SubmissionJob | None:
+        if self._redis_client is not None:
+            try:
+                raw = self._redis_client.get(self._job_key(submission_id))
+                return SubmissionJob.model_validate_json(raw) if raw else None
+            except Exception as exc:
+                self._switch_to_memory(exc)
+
+        with self._lock:
+            raw = self._memory_jobs.get(submission_id)
+        return SubmissionJob.model_validate_json(raw) if raw else None
 
     def _register_submission_id(self, submission_id: str) -> None:
         if self._redis_client is not None:
             try:
+                self._redis_client.lrem(self._index_key(), 0, submission_id)
                 self._redis_client.lpush(self._index_key(), submission_id)
                 return
-            except Exception:
-                self._redis_client = None
+            except Exception as exc:
+                self._switch_to_memory(exc)
 
         with self._lock:
-            if submission_id not in self._memory_order:
-                self._memory_order.append(submission_id)
+            if submission_id in self._memory_order:
+                self._memory_order.remove(submission_id)
+            self._memory_order.append(submission_id)
 
-    def enqueue(self, job: SubmissionJob) -> SubmissionRecord:
-        """Persist initial queued record and push job onto Redis or memory queue."""
-        record = SubmissionRecord(
-            submission_id=job.submission_id,
-            student_id=job.student_id,
-            problem_id=job.problem_id,
-            status="queued",
-            grading_mode=job.grading_mode,
-            execution_mode=job.execution_mode,
-            needs_faculty_review=(job.grading_mode == "sandbox_review" or job.execution_mode == "sandbox_review"),
-            source_code=job.source_code,
-        )
-        self._register_submission_id(job.submission_id)
-        self._save_record(record)
-
+    def _push_job(self, job: SubmissionJob) -> None:
         job_payload = job.model_dump_json()
         if self._redis_client is not None:
             try:
-                self._redis_client.rpush(self.queue_name, job_payload)
-                return record
-            except Exception:
-                self._redis_client = None
+                score = self._priority_score(job.priority, job.enqueued_seq)
+                self._redis_client.zadd(self._pq_key(), {job_payload: score})
+                return
+            except Exception as exc:
+                self._switch_to_memory(exc)
 
         with self._lock:
-            self._memory_queue.append(job_payload)
+            heapq.heappush(
+                self._memory_heap,
+                (-job.priority, job.enqueued_seq, job.submission_id, job_payload),
+            )
+
+    def enqueue(self, job: SubmissionJob) -> SubmissionRecord:
+        """Persist initial queued record and push job onto Redis or memory queue."""
+        seq = self._next_sequence()
+        queued_job = job.model_copy(update={"enqueued_seq": seq})
+        is_review = (
+            queued_job.grading_mode == "sandbox_review"
+            or queued_job.execution_mode == "sandbox_review"
+        )
+        now = time.time()
+        record = SubmissionRecord(
+            submission_id=queued_job.submission_id,
+            student_id=queued_job.student_id,
+            problem_id=queued_job.problem_id,
+            status="queued",
+            grading_mode=queued_job.grading_mode,
+            execution_mode=queued_job.execution_mode,
+            needs_faculty_review=is_review,
+            priority=queued_job.priority,
+            attempt=queued_job.attempt,
+            max_retries=queued_job.max_retries,
+            source_code=queued_job.source_code,
+            created_at=now,
+            updated_at=now,
+        )
+        self._register_submission_id(queued_job.submission_id)
+        self._save_job_snapshot(queued_job)
+        self._save_record(record)
+        self._push_job(queued_job)
         return record
+
+    def retry_submission(self, submission_id: str, priority: int | None = None) -> SubmissionRecord | None:
+        """Re-enqueue an existing failed or completed submission with a fresh attempt."""
+        existing = self.get_result(submission_id)
+        if existing is None:
+            return None
+        if existing.status in ("queued", "retrying", "running"):
+            raise ValueError(f"Submission '{submission_id}' is already {existing.status}.")
+
+        snapshot = self._load_job_snapshot(submission_id)
+        if snapshot is None:
+            snapshot = SubmissionJob(
+                submission_id=existing.submission_id,
+                student_id=existing.student_id,
+                problem_id=existing.problem_id,
+                source_code=existing.source_code,
+                grading_mode=existing.grading_mode,
+                execution_mode=existing.execution_mode,
+                priority=existing.priority,
+                max_retries=existing.max_retries,
+            )
+
+        seq = self._next_sequence()
+        next_priority = snapshot.priority if priority is None else priority
+        retried_job = snapshot.model_copy(
+            update={
+                "attempt": 1,
+                "priority": next_priority,
+                "enqueued_seq": seq,
+            }
+        )
+        retried_record = existing.model_copy(
+            update={
+                "status": "queued",
+                "priority": next_priority,
+                "attempt": 1,
+                "grade": None,
+                "diff": None,
+                "live_diffs": {},
+                "error_code": None,
+                "error": None,
+                "completed_at": None,
+            }
+        )
+        self._save_job_snapshot(retried_job)
+        self._save_record(retried_record)
+        self._push_job(retried_job)
+        return retried_record
+
+    def queue_depth(self) -> int:
+        """Return the number of jobs currently waiting in the queue."""
+        if self._redis_client is not None:
+            try:
+                return int(self._redis_client.zcard(self._pq_key()))
+            except Exception as exc:
+                self._switch_to_memory(exc)
+
+        with self._lock:
+            return len(self._memory_heap)
+
+    def queue_position(self, submission_id: str) -> int | None:
+        """Return 1-based queue position for a waiting submission, or None if not queued."""
+        if self._redis_client is not None:
+            try:
+                entries = self._redis_client.zrange(self._pq_key(), 0, -1)
+                for idx, raw in enumerate(entries, start=1):
+                    try:
+                        if SubmissionJob.model_validate_json(raw).submission_id == submission_id:
+                            return idx
+                    except ValidationError:
+                        continue
+                return None
+            except Exception as exc:
+                self._switch_to_memory(exc)
+
+        with self._lock:
+            ordered = sorted(self._memory_heap, key=lambda item: (item[0], item[1]))
+            for idx, (_, _, sid, _) in enumerate(ordered, start=1):
+                if sid == submission_id:
+                    return idx
+        return None
 
     def get_result(self, submission_id: str) -> SubmissionRecord | None:
         """Fetch a stored SubmissionRecord keyed by submission_id."""
@@ -193,8 +372,8 @@ class QueueWorker:
             try:
                 raw = self._redis_client.get(self._result_key(submission_id))
                 return SubmissionRecord.model_validate_json(raw) if raw else None
-            except Exception:
-                self._redis_client = None
+            except Exception as exc:
+                self._switch_to_memory(exc)
 
         with self._lock:
             raw = self._memory_results.get(submission_id)
@@ -206,8 +385,8 @@ class QueueWorker:
         if self._redis_client is not None:
             try:
                 ids = self._redis_client.lrange(self._index_key(), 0, max(0, limit - 1))
-            except Exception:
-                self._redis_client = None
+            except Exception as exc:
+                self._switch_to_memory(exc)
 
         if not ids:
             with self._lock:
@@ -220,17 +399,35 @@ class QueueWorker:
                 records.append(rec)
         return records
 
+    def health_summary(self) -> dict[str, Any]:
+        """Return live queue health, backend mode, and worker liveness."""
+        return {
+            "status": "ok",
+            "queue_backend": self.backend_mode,
+            "redis_connected": self._redis_client is not None,
+            "fallback_active": self._redis_client is None,
+            "fallback_reason": self._fallback_reason,
+            "queue_depth": self.queue_depth(),
+            "worker_alive": bool(self._worker_thread is not None and self._worker_thread.is_alive()),
+        }
+
     def _pop_job_payload(self, timeout: int = 1) -> str | None:
         if self._redis_client is not None:
             try:
-                item = self._redis_client.blpop(self.queue_name, timeout=max(1, timeout))
-                return item[1] if item else None
-            except Exception:
-                self._redis_client = None
+                popped = self._redis_client.zpopmin(self._pq_key(), count=1)
+                if popped:
+                    return str(popped[0][0])
+                # Avoid busy spinning while waiting for jobs on Redis
+                if timeout > 0:
+                    time.sleep(min(0.1, float(timeout)))
+                return None
+            except Exception as exc:
+                self._switch_to_memory(exc)
 
         with self._lock:
-            if self._memory_queue:
-                return self._memory_queue.popleft()
+            if self._memory_heap:
+                _, _, _, payload = heapq.heappop(self._memory_heap)
+                return payload
         return None
 
     def _resolve_problem(self, job: SubmissionJob) -> ProblemDefinition:
@@ -291,6 +488,10 @@ class QueueWorker:
     def _execute_job(self, job: SubmissionJob) -> SubmissionRecord:
         existing = self.get_result(job.submission_id)
         created_at = existing.created_at if existing else time.time()
+        retry_history = list(existing.retry_history) if existing else []
+        is_review = (
+            job.grading_mode == "sandbox_review" or job.execution_mode == "sandbox_review"
+        )
 
         running_record = SubmissionRecord(
             submission_id=job.submission_id,
@@ -299,8 +500,12 @@ class QueueWorker:
             status="running",
             grading_mode=job.grading_mode,
             execution_mode=job.execution_mode,
-            needs_faculty_review=(job.grading_mode == "sandbox_review" or job.execution_mode == "sandbox_review"),
+            needs_faculty_review=is_review,
+            priority=job.priority,
+            attempt=job.attempt,
+            max_retries=job.max_retries,
             source_code=job.source_code,
+            retry_history=retry_history,
             created_at=created_at,
         )
         self._save_record(running_record)
@@ -346,16 +551,21 @@ class QueueWorker:
                 grading_mode=problem.grading_mode,
                 execution_mode=problem.execution_mode,
                 needs_faculty_review=grade_report.needs_faculty_review,
+                priority=job.priority,
+                attempt=job.attempt,
+                max_retries=job.max_retries,
                 source_code=job.source_code,
                 grade=grade_report,
                 diff=diff_report,
                 live_diffs=live_diffs,
+                retry_history=retry_history,
                 created_at=created_at,
                 completed_at=time.time(),
             )
             self._save_record(completed_record)
             return completed_record
-        except Exception as exc:
+        except (FileNotFoundError, ValueError) as exc:
+            error_code = "PROBLEM_NOT_FOUND" if isinstance(exc, FileNotFoundError) else "INVALID_JOB"
             failed_record = SubmissionRecord(
                 submission_id=job.submission_id,
                 student_id=job.student_id,
@@ -363,9 +573,65 @@ class QueueWorker:
                 status="failed",
                 grading_mode=job.grading_mode,
                 execution_mode=job.execution_mode,
-                needs_faculty_review=(job.grading_mode == "sandbox_review" or job.execution_mode == "sandbox_review"),
+                needs_faculty_review=is_review,
+                priority=job.priority,
+                attempt=job.attempt,
+                max_retries=job.max_retries,
                 source_code=job.source_code,
+                error_code=error_code,
                 error=str(exc),
+                retry_history=retry_history,
+                created_at=created_at,
+                completed_at=time.time(),
+            )
+            self._save_record(failed_record)
+            return failed_record
+        except Exception as exc:
+            attempt_note = f"Attempt {job.attempt} failed: {exc}"
+            updated_history = retry_history + [attempt_note]
+
+            if job.attempt <= job.max_retries:
+                next_seq = self._next_sequence()
+                next_job = job.model_copy(
+                    update={"attempt": job.attempt + 1, "enqueued_seq": next_seq}
+                )
+                retrying_record = SubmissionRecord(
+                    submission_id=job.submission_id,
+                    student_id=job.student_id,
+                    problem_id=job.problem_id,
+                    status="retrying",
+                    grading_mode=job.grading_mode,
+                    execution_mode=job.execution_mode,
+                    needs_faculty_review=is_review,
+                    priority=job.priority,
+                    attempt=next_job.attempt,
+                    max_retries=job.max_retries,
+                    source_code=job.source_code,
+                    error_code="RETRY_SCHEDULED",
+                    error=attempt_note,
+                    retry_history=updated_history,
+                    created_at=created_at,
+                )
+                self._save_job_snapshot(next_job)
+                self._save_record(retrying_record)
+                self._push_job(next_job)
+                return retrying_record
+
+            failed_record = SubmissionRecord(
+                submission_id=job.submission_id,
+                student_id=job.student_id,
+                problem_id=job.problem_id,
+                status="failed",
+                grading_mode=job.grading_mode,
+                execution_mode=job.execution_mode,
+                needs_faculty_review=is_review,
+                priority=job.priority,
+                attempt=job.attempt,
+                max_retries=job.max_retries,
+                source_code=job.source_code,
+                error_code="MAX_RETRIES_EXCEEDED",
+                error=f"{exc} (after {job.attempt} attempt(s))",
+                retry_history=updated_history,
                 created_at=created_at,
                 completed_at=time.time(),
             )
@@ -377,10 +643,13 @@ class QueueWorker:
         raw_payload = self._pop_job_payload(timeout=timeout)
         if raw_payload is None:
             return None
-        job = SubmissionJob.model_validate_json(raw_payload)
+        try:
+            job = SubmissionJob.model_validate_json(raw_payload)
+        except ValidationError:
+            return None
         return self._execute_job(job)
 
-    def run_forever(self, poll_interval: float = 0.1) -> None:
+    def run_forever(self, poll_interval: float = 0.05) -> None:
         """Continuously process queued submissions until stop() is called."""
         self._stop_event.clear()
         while not self._stop_event.is_set():
@@ -388,7 +657,7 @@ class QueueWorker:
             if processed is None and self.backend_mode == "memory":
                 self._stop_event.wait(poll_interval)
 
-    def start_background(self, poll_interval: float = 0.1) -> None:
+    def start_background(self, poll_interval: float = 0.05) -> None:
         """Start the worker loop in a daemon thread."""
         if self._worker_thread is not None and self._worker_thread.is_alive():
             return

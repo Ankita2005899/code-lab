@@ -13,7 +13,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, Request, status
+from fastapi import FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError, field_validator
@@ -163,6 +163,8 @@ class SubmissionCreateRequest(BaseModel):
     source_code: str = Field(..., min_length=1, max_length=MAX_SOURCE_BYTES)
     student_id: str = Field(default="anonymous", min_length=1, max_length=64)
     reference_code: str | None = Field(default=None, max_length=MAX_SOURCE_BYTES)
+    priority: int = Field(default=0, ge=0, le=10)
+    max_retries: int = Field(default=2, ge=0, le=5)
 
     @field_validator("problem_id", "student_id")
     @classmethod
@@ -312,9 +314,10 @@ def create_app(
     application.state.worker = active_worker
 
     @application.get("/health")
-    def health_check() -> dict[str, str]:
-        """Return service and queue backend health status."""
-        return {"status": "ok", "queue_backend": active_worker.backend_mode}
+    def health_check(response: Response) -> dict[str, Any]:
+        """Return service, Redis/fallback status, queue depth, and worker health."""
+        response.headers["Cache-Control"] = "no-store"
+        return active_worker.health_summary()
 
     @application.get("/problems")
     def list_problems() -> dict[str, list[dict[str, Any]]]:
@@ -483,6 +486,8 @@ def create_app(
             reference_output_note=problem.reference_output_note,
             time_limit_seconds=problem.time_limit_seconds,
             memory_limit_mb=problem.memory_limit_mb,
+            priority=payload.priority,
+            max_retries=payload.max_retries,
             test_cases=problem.test_cases,
         )
         record = active_worker.enqueue(job)
@@ -494,12 +499,18 @@ def create_app(
             "grading_mode": record.grading_mode,
             "execution_mode": record.execution_mode,
             "needs_faculty_review": record.needs_faculty_review,
+            "priority": record.priority,
+            "attempt": record.attempt,
+            "max_retries": record.max_retries,
+            "queue_position": active_worker.queue_position(record.submission_id),
+            "queue_depth": active_worker.queue_depth(),
             "created_at": record.created_at,
         }
 
     @application.get("/submissions/{submission_id}")
-    def get_submission(submission_id: str) -> dict[str, Any]:
-        """Return submission status, score, per-case outcomes, and public live diffs."""
+    def get_submission(submission_id: str, response: Response) -> dict[str, Any]:
+        """Return live submission status, queue position, retry state, and grading results."""
+        response.headers["Cache-Control"] = "no-store"
         if not SAFE_IDENTIFIER_RE.match(submission_id):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -513,6 +524,11 @@ def create_app(
                 detail=f"Submission '{submission_id}' not found.",
             )
 
+        queue_pos = (
+            active_worker.queue_position(submission_id)
+            if record.status in ("queued", "retrying")
+            else None
+        )
         grade_data = record.grade.model_dump() if record.grade else None
         return {
             "submission_id": record.submission_id,
@@ -522,23 +538,61 @@ def create_app(
             "grading_mode": record.grading_mode,
             "execution_mode": record.execution_mode,
             "needs_faculty_review": record.needs_faculty_review,
+            "priority": record.priority,
+            "attempt": record.attempt,
+            "max_retries": record.max_retries,
+            "queue_position": queue_pos,
             "score": grade_data["score"] if grade_data else None,
             "passed": grade_data["passed"] if grade_data else None,
             "total": grade_data["total"] if grade_data else None,
             "sandbox_output": grade_data.get("sandbox_output") if grade_data else None,
             "cases": grade_data["cases"] if grade_data else [],
             "live_diffs": {k: v.model_dump() for k, v in record.live_diffs.items()},
+            "error_code": record.error_code,
             "error": record.error,
+            "retry_history": record.retry_history,
             "created_at": record.created_at,
+            "updated_at": record.updated_at,
             "completed_at": record.completed_at,
+        }
+
+    @application.post("/submissions/{submission_id}/retry", status_code=status.HTTP_202_ACCEPTED)
+    def retry_submission(submission_id: str) -> dict[str, Any]:
+        """Re-enqueue a failed or completed submission for a fresh grading attempt."""
+        if not SAFE_IDENTIFIER_RE.match(submission_id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid submission_id format.",
+            )
+        try:
+            record = active_worker.retry_submission(submission_id)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+
+        if record is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Submission '{submission_id}' not found.",
+            )
+        return {
+            "submission_id": record.submission_id,
+            "status": record.status,
+            "attempt": record.attempt,
+            "max_retries": record.max_retries,
+            "queue_position": active_worker.queue_position(record.submission_id),
         }
 
     @application.get("/faculty/submissions")
     def list_faculty_submissions(
+        response: Response,
         limit: int = Query(default=50, ge=1, le=200),
         top_pairs: int = Query(default=10, ge=1, le=50),
     ) -> dict[str, Any]:
         """List recent submissions and top AST/token similarity pairs for faculty review."""
+        response.headers["Cache-Control"] = "no-store"
         records = active_worker.list_results(limit=limit)
         summaries = [
             {
@@ -549,6 +603,9 @@ def create_app(
                 "grading_mode": rec.grading_mode,
                 "execution_mode": rec.execution_mode,
                 "needs_faculty_review": rec.needs_faculty_review,
+                "priority": rec.priority,
+                "attempt": rec.attempt,
+                "max_retries": rec.max_retries,
                 "score": rec.grade.score if rec.grade else None,
                 "passed": rec.grade.passed if rec.grade else None,
                 "total": rec.grade.total if rec.grade else None,
@@ -557,13 +614,17 @@ def create_app(
                 else None,
                 "source_code": rec.source_code,
                 "created_at": rec.created_at,
+                "updated_at": rec.updated_at,
                 "completed_at": rec.completed_at,
+                "error_code": rec.error_code,
                 "error": rec.error,
             }
             for rec in records
         ]
         pairs = _compute_top_similarity_pairs(records, top_k=top_pairs)
         return {
+            "queue_backend": active_worker.backend_mode,
+            "queue_depth": active_worker.queue_depth(),
             "submissions": summaries,
             "top_similarity_pairs": pairs,
             "review_note": FACULTY_REVIEW_NOTE,
