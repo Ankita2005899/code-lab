@@ -642,4 +642,114 @@ def test_queue_priority_fifo_retry_fallback_and_concurrent_polling(tmp_path: Pat
     assert json.loads(retry_body)["status"] == "queued"
 
 
+def test_exact_normalized_diff_hidden_isolation_and_doc_rubric(tmp_path: Path) -> None:
+    """Verify exact/normalized diffing, hidden isolation, line diffs, PDF upload, and rubric review."""
+    pytest.importorskip("fastapi")
+    from backend.app import create_app
+    from backend.diff_checker import compute_diff
+    from backend.grader import TestCase
+
+    # 1. Exact vs normalized stdout diffing & line-by-line entries
+    diff_norm = compute_diff("a\nb\n", "a   \r\nb\r\n\n", normalize=True)
+    assert diff_norm.is_exact_match is False
+    assert diff_norm.is_normalized_match is True
+
+    diff_lines = compute_diff("line1\nline2\nline3\n", "line1\nLINE_TWO\nline3\nline4\n")
+    assert diff_lines.is_exact_match is False
+    assert diff_lines.is_normalized_match is False
+    kinds = [entry.kind for entry in diff_lines.line_diffs]
+    assert kinds == ["equal", "replace", "equal", "insert"]
+
+    # 2. Grader match_mode="exact" vs "normalized" and strict hidden isolation
+    class WhitespaceRunner:
+        def run(self, source_code: str, stdin_data: str = "") -> SandboxResult:
+            return SandboxResult(status="ok", stdout="5   \r\n", stderr="", duration_ms=2.0)
+
+    cases = [
+        TestCase(name="pub_case", stdin="", expected_stdout="5\n", hidden=False),
+        TestCase(name="hid_case", stdin="", expected_stdout="5\n", hidden=True),
+    ]
+    norm_report = Grader(runner=WhitespaceRunner()).grade("p1", "print(5)", cases, match_mode="normalized")
+    assert norm_report.passed == 2 and norm_report.score == 100.0
+    assert norm_report.cases[0].verdict == "AC"
+    assert norm_report.cases[0].exact_match is False
+    assert norm_report.cases[0].normalized_match is True
+    assert norm_report.cases[0].live_diff is not None
+    # Hidden case strictly redacted even on pass
+    assert norm_report.cases[1].live_diff is None
+    assert norm_report.cases[1].expected_stdout is None
+    assert norm_report.cases[1].actual_stdout is None
+    assert norm_report.cases[1].exact_match is None
+    assert norm_report.cases[1].normalized_match is None
+
+    exact_report = Grader(runner=WhitespaceRunner()).grade("p1", "print(5)", cases, match_mode="exact")
+    assert exact_report.passed == 0 and exact_report.score == 0.0
+    assert exact_report.cases[0].verdict == "WA"
+    assert exact_report.cases[1].verdict == "WA"
+    assert exact_report.cases[1].live_diff is None and exact_report.cases[1].expected_stdout is None
+
+    # 3. PDF lab-manual document upload + rubric review mode via POST /problems
+    class OkRunner:
+        def run(self, source_code: str, stdin_data: str = "") -> SandboxResult:
+            return SandboxResult(status="ok", stdout="rubric output\n", stderr="", duration_ms=4.0)
+
+    problems_dir = tmp_path / "problems"
+    uploads_dir = tmp_path / "uploads"
+    worker = QueueWorker(runner=OkRunner(), problems_dir=problems_dir, force_memory=True)
+    app = create_app(
+        worker=worker,
+        problems_dir=problems_dir,
+        uploads_dir=uploads_dir,
+        start_worker=False,
+    )
+
+    pdf_bytes = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
+    boundary = "----RubricBoundary456"
+    rubric_json = json.dumps(["Correct recursion (5 pts)", "Base case handled (5 pts)"])
+    multipart_body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="title"\r\n\r\nLab 5 PDF Rubric Task\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="grading_mode"\r\n\r\nsandbox_review\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="rubric"\r\n\r\n{rubric_json}\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="manual_file"; filename="lab5.pdf"\r\n'
+        f"Content-Type: application/pdf\r\n\r\n"
+    ).encode("utf-8") + pdf_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+
+    sc_create, _, create_body = _asgi_request(
+        app,
+        "POST",
+        "/problems",
+        headers={"content-type": f"multipart/form-data; boundary={boundary}"},
+        body=multipart_body,
+    )
+    assert sc_create == 201
+    created = json.loads(create_body)
+    assert created["manual_document_url"].startswith("/uploads/")
+    assert created["manual_document_name"] == "lab5.pdf"
+    assert created["rubric"] == ["Correct recursion (5 pts)", "Base case handled (5 pts)"]
+
+    sc_pdf, _, served_pdf = _asgi_request(app, "GET", created["manual_document_url"])
+    assert sc_pdf == 200 and served_pdf == pdf_bytes
+
+    sub_body = json.dumps(
+        {"problem_id": created["id"], "student_id": "dana", "source_code": "print('rubric output')"}
+    ).encode("utf-8")
+    sc_sub, _, sub_resp = _asgi_request(
+        app, "POST", "/submissions", headers={"content-type": "application/json"}, body=sub_body
+    )
+    assert sc_sub == 202
+    sid = json.loads(sub_resp)["submission_id"]
+    worker.process_next()
+
+    sc_poll, _, poll_resp = _asgi_request(app, "GET", f"/submissions/{sid}")
+    assert sc_poll == 200
+    polled = json.loads(poll_resp)
+    assert polled["needs_faculty_review"] is True
+    assert polled["rubric"] == ["Correct recursion (5 pts)", "Base case handled (5 pts)"]
+
+
+
 

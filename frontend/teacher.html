@@ -76,12 +76,13 @@
 
         <div class="builder-grid">
           <div class="form-field">
-            <label for="pb-image">Lab-Manual Image (PNG, JPEG, WebP, GIF — max 5 MB)</label>
+            <label for="pb-image">Lab-Manual Image or Document (PNG, JPEG, WebP, GIF, PDF, TXT, MD — max 5 MB)</label>
             <div class="control-group">
-              <input id="pb-image" class="field-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" />
-              <button id="pb-clear-image" type="button" class="btn secondary" style="display: none;">Clear Image</button>
+              <input id="pb-image" class="field-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,.txt,.md" />
+              <button id="pb-clear-image" type="button" class="btn secondary" style="display: none;">Clear File</button>
             </div>
             <img id="pb-image-preview" class="manual-image-preview" alt="Lab manual preview" style="display: none;" />
+            <div id="pb-doc-preview" class="card muted" style="display: none;"></div>
           </div>
 
           <div id="sandbox-review-fields" class="form-field" style="display: none;">
@@ -89,17 +90,29 @@
             <textarea
               id="pb-ref-note"
               class="field-textarea mono"
-              placeholder="Optional sample output or grading rubric note for sandbox_review..."
+              placeholder="Optional sample output note for sandbox_review..."
+            ></textarea>
+            <label for="pb-rubric" style="margin-top: 0.4rem;">Rubric Review Criteria (One Criterion per Line)</label>
+            <textarea
+              id="pb-rubric"
+              class="field-textarea"
+              placeholder="Correct algorithm &amp; output (5 pts)&#10;Handles edge cases cleanly (3 pts)&#10;Readable structure &amp; comments (2 pts)"
             ></textarea>
             <p class="muted">
-              Execution mode is set to <code>sandbox_review</code>: student code runs safely in Docker and is flagged for faculty review.
+              Execution mode is set to <code>sandbox_review</code>: student code runs safely in Docker and is flagged for faculty rubric review.
             </p>
           </div>
         </div>
 
         <div id="test-case-builder" class="sample-list">
           <div class="panel-header">
-            <h3>Structured Test Cases</h3>
+            <div class="control-group">
+              <h3>Structured Test Cases</h3>
+              <select id="pb-match-mode" class="field-select" aria-label="Stdout matching mode">
+                <option value="normalized">Normalized Stdout (trim trailing spaces / CRLF)</option>
+                <option value="exact">Exact Stdout (strict char-for-char)</option>
+              </select>
+            </div>
             <button id="add-case-btn" type="button" class="btn secondary">+ Add Test Case</button>
           </div>
           <div id="test-cases-container" class="sample-list"></div>
@@ -248,7 +261,10 @@
     const pbImage = document.getElementById("pb-image");
     const pbClearImage = document.getElementById("pb-clear-image");
     const pbImagePreview = document.getElementById("pb-image-preview");
+    const pbDocPreview = document.getElementById("pb-doc-preview");
     const pbRefNote = document.getElementById("pb-ref-note");
+    const pbRubric = document.getElementById("pb-rubric");
+    const pbMatchMode = document.getElementById("pb-match-mode");
     const builderFeedback = document.getElementById("builder-feedback");
     const createProblemBtn = document.getElementById("create-problem-btn");
 
@@ -338,22 +354,33 @@
       const file = pbImage.files && pbImage.files[0];
       if (!file) {
         pbImagePreview.style.display = "none";
+        pbDocPreview.style.display = "none";
         pbClearImage.style.display = "none";
         return;
       }
-      const reader = new FileReader();
-      reader.onload = (ev) => {
-        pbImagePreview.src = ev.target.result;
-        pbImagePreview.style.display = "block";
-        pbClearImage.style.display = "inline-flex";
-      };
-      reader.readAsDataURL(file);
+      pbClearImage.style.display = "inline-flex";
+      if (file.type && file.type.startsWith("image/")) {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          pbImagePreview.src = ev.target.result;
+          pbImagePreview.style.display = "block";
+          pbDocPreview.style.display = "none";
+        };
+        reader.readAsDataURL(file);
+      } else {
+        pbImagePreview.src = "";
+        pbImagePreview.style.display = "none";
+        pbDocPreview.textContent = `Attached document: ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+        pbDocPreview.style.display = "block";
+      }
     });
 
     pbClearImage.addEventListener("click", () => {
       pbImage.value = "";
       pbImagePreview.src = "";
       pbImagePreview.style.display = "none";
+      pbDocPreview.textContent = "";
+      pbDocPreview.style.display = "none";
       pbClearImage.style.display = "none";
     });
 
@@ -374,7 +401,7 @@
         return;
       }
       if (!description && !hasFile) {
-        showBuilderFeedback("Provide problem statement text and/or upload a lab-manual image.", "error");
+        showBuilderFeedback("Provide problem statement text and/or upload a lab-manual image or document.", "error");
         return;
       }
 
@@ -405,12 +432,18 @@
       formData.append("starter_code", pbStarter.value);
       formData.append("grading_mode", builderMode);
       formData.append("execution_mode", builderMode === "sandbox_review" ? "sandbox_review" : "auto_grade");
+      formData.append("match_mode", pbMatchMode.value || "normalized");
       formData.append("reference_output_note", pbRefNote.value);
+      const rubricItems = pbRubric.value
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+      formData.append("rubric", JSON.stringify(rubricItems));
       formData.append("time_limit_seconds", pbTime.value || "3.0");
       formData.append("memory_limit_mb", pbMemory.value || "128");
       formData.append("test_cases", JSON.stringify(testCases));
       if (hasFile) {
-        formData.append("manual_image", pbImage.files[0]);
+        formData.append("manual_file", pbImage.files[0]);
       }
 
       createProblemBtn.disabled = true;
@@ -433,6 +466,7 @@
         pbDescription.value = "";
         pbStarter.value = "";
         pbRefNote.value = "";
+        pbRubric.value = "";
         pbClearImage.click();
       } catch (err) {
         showBuilderFeedback(`Could not create problem: ${err.message}`, "error");
@@ -510,15 +544,20 @@
           const id = btn.getAttribute("data-id");
           const sub = allSubmissions.find((s) => s.submission_id === id);
           if (!sub) return;
+          const rubricSummary =
+            Array.isArray(sub.rubric) && sub.rubric.length > 0
+              ? `--- Faculty Rubric ---\n${sub.rubric.map((r, i) => `${i + 1}. [ ] ${r}`).join("\n")}`
+              : "";
           const sandboxSummary = sub.sandbox_output
             ? [
                 `Status: ${sub.sandbox_output.status} (${sub.sandbox_output.duration_ms} ms)`,
+                rubricSummary,
                 `--- stdout ---\n${sub.sandbox_output.stdout || "(empty)"}`,
                 sub.sandbox_output.stderr ? `--- stderr ---\n${sub.sandbox_output.stderr}` : "",
               ]
                 .filter(Boolean)
                 .join("\n\n")
-            : "";
+            : rubricSummary;
           openDiffModal({
             labelA: `${sub.student_id} (${sub.submission_id})`,
             codeA: sub.source_code || "",

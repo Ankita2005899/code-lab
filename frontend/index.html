@@ -34,6 +34,7 @@
       <h3 id="problem-title">Loading problem...</h3>
       <div class="meta-row">
         <span id="mode-chip" class="meta-chip">Mode: --</span>
+        <span id="match-mode-chip" class="meta-chip">Match: --</span>
         <span id="time-limit-chip" class="meta-chip">Time limit: --</span>
         <span id="memory-limit-chip" class="meta-chip">Memory: --</span>
         <span id="test-count-chip" class="meta-chip">Tests: --</span>
@@ -46,6 +47,20 @@
       <div id="manual-image-wrap" class="card" style="display: none;">
         <h3>Lab Manual Sheet</h3>
         <img id="manual-image-el" class="manual-image-preview" alt="Lab manual sheet" style="margin-top: 0.5rem;" />
+      </div>
+
+      <div id="manual-doc-wrap" class="card" style="display: none;">
+        <div class="panel-header">
+          <h3>Lab Manual Document</h3>
+          <a id="manual-doc-link" class="btn secondary" href="#" target="_blank" rel="noopener">Open Document</a>
+        </div>
+        <p id="manual-doc-name" class="muted" style="margin-top: 0.35rem;"></p>
+        <iframe id="manual-doc-frame" title="Lab manual document preview" style="display: none; width: 100%; height: 280px; border: 1px solid var(--border); border-radius: 8px; margin-top: 0.5rem;"></iframe>
+      </div>
+
+      <div id="rubric-wrap" class="card" style="display: none;">
+        <h3>Faculty Grading Rubric</h3>
+        <ul id="rubric-list" style="margin: 0.45rem 0 0 1.2rem; padding: 0;"></ul>
       </div>
 
       <div id="reference-note-wrap" class="card" style="display: none;">
@@ -122,11 +137,18 @@
     const problemTitle = document.getElementById("problem-title");
     const problemDescription = document.getElementById("problem-description");
     const modeChip = document.getElementById("mode-chip");
+    const matchModeChip = document.getElementById("match-mode-chip");
     const timeLimitChip = document.getElementById("time-limit-chip");
     const memoryLimitChip = document.getElementById("memory-limit-chip");
     const testCountChip = document.getElementById("test-count-chip");
     const manualImageWrap = document.getElementById("manual-image-wrap");
     const manualImageEl = document.getElementById("manual-image-el");
+    const manualDocWrap = document.getElementById("manual-doc-wrap");
+    const manualDocLink = document.getElementById("manual-doc-link");
+    const manualDocName = document.getElementById("manual-doc-name");
+    const manualDocFrame = document.getElementById("manual-doc-frame");
+    const rubricWrap = document.getElementById("rubric-wrap");
+    const rubricList = document.getElementById("rubric-list");
     const referenceNoteWrap = document.getElementById("reference-note-wrap");
     const referenceNoteEl = document.getElementById("reference-note-el");
     const sampleCasesHeading = document.getElementById("sample-cases-heading");
@@ -289,6 +311,9 @@
 
       problemTitle.textContent = problem.title;
       modeChip.textContent = isManualMode ? "Mode: Manual Review" : "Mode: Test-Case Mode";
+      matchModeChip.textContent = isManualMode
+        ? "Evaluation: Rubric / Output"
+        : `Diff: ${problem.match_mode === "exact" ? "Exact Stdout" : "Normalized Stdout"}`;
       timeLimitChip.textContent = `Time limit: ${problem.time_limit_seconds}s`;
       memoryLimitChip.textContent = `Memory: ${problem.memory_limit_mb} MB`;
       testCountChip.textContent = isManualMode
@@ -311,6 +336,32 @@
       } else {
         manualImageEl.src = "";
         manualImageWrap.style.display = "none";
+      }
+
+      if (problem.manual_document_url) {
+        manualDocLink.href = problem.manual_document_url;
+        manualDocName.textContent = problem.manual_document_name || "Attached lab manual document";
+        if (problem.manual_document_url.toLowerCase().endsWith(".pdf")) {
+          manualDocFrame.src = problem.manual_document_url;
+          manualDocFrame.style.display = "block";
+        } else {
+          manualDocFrame.src = "";
+          manualDocFrame.style.display = "none";
+        }
+        manualDocWrap.style.display = "block";
+      } else {
+        manualDocLink.href = "#";
+        manualDocFrame.src = "";
+        manualDocFrame.style.display = "none";
+        manualDocWrap.style.display = "none";
+      }
+
+      if (Array.isArray(problem.rubric) && problem.rubric.length > 0) {
+        rubricList.innerHTML = problem.rubric.map((item) => `<li>${escapeHtml(item)}</li>`).join("");
+        rubricWrap.style.display = "block";
+      } else {
+        rubricList.innerHTML = "";
+        rubricWrap.style.display = "none";
       }
 
       if (problem.reference_output_note && problem.reference_output_note.trim()) {
@@ -438,26 +489,76 @@
         return;
       }
 
+      function renderLineDiffHtml(diffObj) {
+        if (!diffObj) return "";
+        const entries = diffObj.line_diffs || [];
+        if (entries.length > 0) {
+          const rows = entries
+            .map((entry) => {
+              const cls =
+                entry.kind === "equal"
+                  ? ""
+                  : entry.kind === "insert"
+                  ? "added"
+                  : entry.kind === "delete"
+                  ? "removed"
+                  : "changed";
+              const lnExp = entry.line_no_expected ?? "";
+              const lnAct = entry.line_no_actual ?? "";
+              const marker =
+                entry.kind === "equal"
+                  ? " "
+                  : entry.kind === "insert"
+                  ? "+"
+                  : entry.kind === "delete"
+                  ? "-"
+                  : "~";
+              const text =
+                entry.kind === "delete"
+                  ? entry.expected_line
+                  : entry.kind === "insert"
+                  ? entry.actual_line
+                  : entry.kind === "replace"
+                  ? `${entry.expected_line ?? ""} -> ${entry.actual_line ?? ""}`
+                  : entry.actual_line;
+              return `<div class="diff-row ${cls}"><span class="diff-ln">${lnExp}/${lnAct}</span><span>${marker} ${escapeHtml(text ?? "")}</span></div>`;
+            })
+            .join("");
+          return `<div class="diff-pane"><div class="diff-pane-header">Line-by-Line Live Diff (expected / actual)</div><div class="diff-code">${rows}</div></div>`;
+        }
+        const diffLines = diffObj.unified_diff ? diffObj.unified_diff.join("") : "";
+        return diffLines ? `<pre class="io-block"><strong>live diff:</strong>\n${escapeHtml(diffLines)}</pre>` : "";
+      }
+
       const liveDiffs = submission.live_diffs || {};
       resultsGrid.innerHTML = cases
         .map((c, idx) => {
           const stateClass = c.passed ? "pass" : "fail";
-          const pillLabel = c.passed ? "PASSED" : `FAIL (${c.status.toUpperCase()})`;
-          const diffObj = liveDiffs[c.name];
+          const pillLabel = c.passed ? "PASSED" : `FAIL (${c.verdict || c.status.toUpperCase()})`;
+          const diffObj = c.live_diff || liveDiffs[c.name];
           let detailsHtml = "";
 
           if (c.hidden) {
-            detailsHtml = '<p class="muted">Hidden test case — expected output is protected.</p>';
+            detailsHtml = '<p class="muted">Hidden test case — input and expected output are protected.</p>';
           } else if (!c.passed) {
-            const diffLines = diffObj && diffObj.unified_diff ? diffObj.unified_diff.join("") : "";
+            const matchNote = diffObj
+              ? diffObj.is_exact_match
+                ? "Exact match"
+                : diffObj.is_normalized_match
+                ? "Normalized match (whitespace differs)"
+                : "Output mismatch"
+              : "";
             detailsHtml = `
               <div class="diff-reveal">
+                ${matchNote ? `<span class="case-meta">${escapeHtml(matchNote)}</span>` : ""}
                 <pre class="io-block"><strong>expected:</strong>\n${escapeHtml(c.expected_stdout)}</pre>
                 <pre class="io-block"><strong>actual:</strong>\n${escapeHtml(c.actual_stdout)}</pre>
                 ${c.stderr ? `<pre class="io-block"><strong>stderr:</strong>\n${escapeHtml(c.stderr)}</pre>` : ""}
-                ${diffLines ? `<pre class="io-block"><strong>live diff:</strong>\n${escapeHtml(diffLines)}</pre>` : ""}
+                ${renderLineDiffHtml(diffObj)}
               </div>
             `;
+          } else if (diffObj && !diffObj.is_exact_match && diffObj.is_normalized_match) {
+            detailsHtml = '<p class="muted">Passed via normalized stdout (trailing whitespace/CRLF ignored).</p>';
           }
 
           return `
@@ -489,7 +590,8 @@
           if (!isLocked) runGradeBtn.disabled = false;
           renderResults(data);
         } else {
-          setStatus(data.status, data.status);
+          const posText = data.queue_position ? `${data.status} (#${data.queue_position})` : data.status;
+          setStatus(posText, data.status);
         }
       } catch (err) {
         clearInterval(pollTimer);

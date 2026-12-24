@@ -21,11 +21,23 @@ FACULTY_REVIEW_NOTE = (
 )
 
 
+class LineDiffEntry(BaseModel):
+    """Single aligned line comparison entry for live diff rendering."""
+
+    kind: Literal["equal", "replace", "delete", "insert"]
+    line_no_expected: int | None = None
+    line_no_actual: int | None = None
+    expected_line: str | None = None
+    actual_line: str | None = None
+
+
 class DiffResult(BaseModel):
     """Structured diff comparison between expected and actual outputs."""
 
     is_exact_match: bool
+    is_normalized_match: bool = False
     unified_diff: list[str] = Field(default_factory=list)
+    line_diffs: list[LineDiffEntry] = Field(default_factory=list)
 
 
 class DiffBlock(BaseModel):
@@ -53,26 +65,105 @@ class SubmissionDiffReport(BaseModel):
     block_summary: list[DiffBlock] = Field(default_factory=list)
 
 
+def normalize_stdout(text: str) -> str:
+    """Normalize CRLF line endings, per-line trailing spaces, and trailing blank lines."""
+    normalized_lines = [line.rstrip() for line in text.replace("\r\n", "\n").splitlines()]
+    while normalized_lines and normalized_lines[-1] == "":
+        normalized_lines.pop()
+    return "\n".join(normalized_lines)
+
+
+def _build_line_diffs(expected_lines: list[str], actual_lines: list[str]) -> list[LineDiffEntry]:
+    """Build line-by-line aligned diff entries using SequenceMatcher opcodes."""
+    entries: list[LineDiffEntry] = []
+    matcher = difflib.SequenceMatcher(None, expected_lines, actual_lines)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            for offset in range(i2 - i1):
+                entries.append(
+                    LineDiffEntry(
+                        kind="equal",
+                        line_no_expected=i1 + offset + 1,
+                        line_no_actual=j1 + offset + 1,
+                        expected_line=expected_lines[i1 + offset],
+                        actual_line=actual_lines[j1 + offset],
+                    )
+                )
+        elif tag == "replace":
+            span = max(i2 - i1, j2 - j1)
+            for offset in range(span):
+                has_exp = (i1 + offset) < i2
+                has_act = (j1 + offset) < j2
+                entries.append(
+                    LineDiffEntry(
+                        kind="replace" if (has_exp and has_act) else ("delete" if has_exp else "insert"),
+                        line_no_expected=(i1 + offset + 1) if has_exp else None,
+                        line_no_actual=(j1 + offset + 1) if has_act else None,
+                        expected_line=expected_lines[i1 + offset] if has_exp else None,
+                        actual_line=actual_lines[j1 + offset] if has_act else None,
+                    )
+                )
+        elif tag == "delete":
+            for offset in range(i2 - i1):
+                entries.append(
+                    LineDiffEntry(
+                        kind="delete",
+                        line_no_expected=i1 + offset + 1,
+                        line_no_actual=None,
+                        expected_line=expected_lines[i1 + offset],
+                        actual_line=None,
+                    )
+                )
+        elif tag == "insert":
+            for offset in range(j2 - j1):
+                entries.append(
+                    LineDiffEntry(
+                        kind="insert",
+                        line_no_expected=None,
+                        line_no_actual=j1 + offset + 1,
+                        expected_line=None,
+                        actual_line=actual_lines[j1 + offset],
+                    )
+                )
+    return entries
+
+
 def compute_diff(
     expected: str,
     actual: str,
     label_expected: str = "expected",
     label_actual: str = "actual",
+    normalize: bool = False,
 ) -> DiffResult:
-    """Compute a line-by-line unified diff between expected and actual text."""
-    expected_lines = expected.splitlines(keepends=True)
-    actual_lines = actual.splitlines(keepends=True)
+    """Compute exact/normalized status plus unified and line-by-line diffs."""
+    is_exact = expected == actual
+    norm_expected = normalize_stdout(expected)
+    norm_actual = normalize_stdout(actual)
+    is_normalized = norm_expected == norm_actual
+
+    src_expected = norm_expected if normalize else expected
+    src_actual = norm_actual if normalize else actual
+
+    expected_keep = src_expected.splitlines(keepends=True)
+    actual_keep = src_actual.splitlines(keepends=True)
     diff_lines = list(
         difflib.unified_diff(
-            expected_lines,
-            actual_lines,
+            expected_keep,
+            actual_keep,
             fromfile=label_expected,
             tofile=label_actual,
         )
     )
+
+    plain_expected = src_expected.splitlines()
+    plain_actual = src_actual.splitlines()
+    line_diffs = _build_line_diffs(plain_expected, plain_actual)
+
     return DiffResult(
-        is_exact_match=(expected == actual),
+        is_exact_match=is_exact,
+        is_normalized_match=is_normalized,
         unified_diff=diff_lines,
+        line_diffs=line_diffs,
     )
 
 

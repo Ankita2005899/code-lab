@@ -27,6 +27,7 @@ from backend.grader import (
     GradeReport,
     Grader,
     GradingMode,
+    MatchMode,
     ProblemDefinition,
     TestCase,
     load_problem,
@@ -53,7 +54,9 @@ class SubmissionJob(BaseModel):
     problem_path: str | None = None
     grading_mode: GradingMode = "test_case"
     execution_mode: ExecutionMode = "auto_grade"
+    match_mode: MatchMode = "normalized"
     reference_output_note: str = ""
+    rubric: list[str] = Field(default_factory=list)
     test_cases: list[TestCase] | None = None
     time_limit_seconds: float = 5.0
     memory_limit_mb: int = 128
@@ -438,7 +441,9 @@ class QueueWorker:
                 description=job.problem_id,
                 grading_mode="sandbox_review",
                 execution_mode="sandbox_review",
+                match_mode=job.match_mode,
                 reference_output_note=job.reference_output_note,
+                rubric=job.rubric,
                 time_limit_seconds=job.time_limit_seconds,
                 memory_limit_mb=job.memory_limit_mb,
                 test_cases=job.test_cases or [],
@@ -451,7 +456,9 @@ class QueueWorker:
                 description=job.problem_id,
                 grading_mode=job.grading_mode,
                 execution_mode=job.execution_mode,
+                match_mode=job.match_mode,
                 reference_output_note=job.reference_output_note,
+                rubric=job.rubric,
                 time_limit_seconds=job.time_limit_seconds,
                 memory_limit_mb=job.memory_limit_mb,
                 test_cases=job.test_cases,
@@ -518,11 +525,12 @@ class QueueWorker:
             if problem.grading_mode != "sandbox_review":
                 for outcome in grade_report.cases:
                     if not outcome.hidden and outcome.expected_stdout is not None:
-                        live_diffs[outcome.name] = compute_diff(
+                        live_diffs[outcome.name] = outcome.live_diff or compute_diff(
                             expected=outcome.expected_stdout,
                             actual=outcome.actual_stdout or "",
                             label_expected=f"{outcome.name}:expected",
                             label_actual=f"{outcome.name}:actual",
+                            normalize=(problem.match_mode == "normalized"),
                         )
 
             diff_report: SubmissionDiffReport | None = None

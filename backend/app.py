@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from backend.diff_checker import FACULTY_REVIEW_NOTE, compare_submissions
-from backend.grader import ExecutionMode, GradingMode, ProblemDefinition, TestCase, load_problem
+from backend.grader import ExecutionMode, GradingMode, MatchMode, ProblemDefinition, TestCase, load_problem
 from backend.queue_worker import QueueWorker, SubmissionJob, SubmissionRecord
 from backend.sandbox_runner import MAX_SOURCE_BYTES
 
@@ -38,6 +38,14 @@ ALLOWED_IMAGE_MIME_TO_EXT = {
     "image/gif": ".gif",
 }
 ALLOWED_IMAGE_EXTENSIONS = frozenset(ALLOWED_IMAGE_MIME_TO_EXT.values()) | {".jpeg"}
+ALLOWED_DOC_MIME_TO_EXT = {
+    "application/pdf": ".pdf",
+    "text/plain": ".txt",
+    "text/markdown": ".md",
+    "text/x-markdown": ".md",
+}
+ALLOWED_DOC_EXTENSIONS = frozenset({".pdf", ".txt", ".md"})
+MAX_MANUAL_FILE_BYTES = MAX_IMAGE_BYTES
 
 
 def _is_safe_path_within(base_dir: Path, candidate: Path, must_exist: bool = True) -> bool:
@@ -56,6 +64,21 @@ def _slugify_problem_id(title: str) -> str:
     return (slug[:48] or f"problem-{uuid.uuid4().hex[:6]}").strip("-")
 
 
+def _matches_pdf_signature(data: bytes) -> bool:
+    """Verify binary header matches PDF."""
+    return data.startswith(b"%PDF-")
+
+
+def _is_clean_text_document(data: bytes) -> bool:
+    """Ensure uploaded .txt/.md document is valid UTF-8 without NUL bytes."""
+    if b"\x00" in data:
+        return False
+    try:
+        data.decode("utf-8")
+        return True
+    except UnicodeDecodeError:
+        return False
+    """Verify binary magic header matches PNG, JPEG, GIF, or WebP."""
 def _matches_image_signature(data: bytes) -> bool:
     """Verify binary magic header matches PNG, JPEG, GIF, or WebP."""
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -67,6 +90,85 @@ def _matches_image_signature(data: bytes) -> bool:
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return True
     return False
+
+
+def _save_uploaded_manual_asset(
+    upload: _UploadedImageData,
+    problem_id: str,
+    uploads_dir: Path,
+) -> tuple[str, str, str]:
+    """Validate and store a lab-manual image or document under uploads/.
+
+    Returns (kind, url_path, original_filename) where kind is 'image' or 'document'.
+    """
+    content_type = (upload.content_type or "").split(";")[0].strip().lower()
+    raw_name = Path(upload.filename or "").name
+    ext = Path(raw_name).suffix.lower() if raw_name else ""
+    payload = upload.data
+
+    if not payload:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded lab-manual file is empty.",
+        )
+    if len(payload) > MAX_MANUAL_FILE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Uploaded file exceeds {MAX_MANUAL_FILE_BYTES // (1024 * 1024)} MB limit.",
+        )
+
+    is_image = content_type in ALLOWED_IMAGE_MIME_TO_EXT or (
+        not content_type and ext in ALLOWED_IMAGE_EXTENSIONS
+    )
+    is_doc = content_type in ALLOWED_DOC_MIME_TO_EXT or ext in ALLOWED_DOC_EXTENSIONS
+
+    if is_image and content_type in ALLOWED_IMAGE_MIME_TO_EXT:
+        chosen_ext = ext if ext in ALLOWED_IMAGE_EXTENSIONS else ALLOWED_IMAGE_MIME_TO_EXT[content_type]
+        if chosen_ext not in ALLOWED_IMAGE_EXTENSIONS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Unsupported image file extension. Allowed: .png, .jpg, .jpeg, .webp, .gif.",
+            )
+        if not _matches_image_signature(payload):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Uploaded file contents do not match a valid PNG, JPEG, WebP, or GIF image.",
+            )
+        safe_ext = ".jpg" if chosen_ext == ".jpeg" else chosen_ext
+        kind = "image"
+    elif is_doc:
+        chosen_ext = ext if ext in ALLOWED_DOC_EXTENSIONS else ALLOWED_DOC_MIME_TO_EXT.get(content_type, "")
+        if chosen_ext not in ALLOWED_DOC_EXTENSIONS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Unsupported document format. Allowed: .pdf, .txt, .md.",
+            )
+        if chosen_ext == ".pdf" and not _matches_pdf_signature(payload):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Uploaded PDF does not have a valid %PDF- header.",
+            )
+        if chosen_ext in (".txt", ".md") and not _is_clean_text_document(payload):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Uploaded text/markdown document must be valid UTF-8.",
+            )
+        safe_ext = chosen_ext
+        kind = "document"
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported file type. Allowed images: PNG, JPEG, WebP, GIF; documents: PDF, TXT, MD.",
+        )
+
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    safe_filename = f"{problem_id}_{uuid.uuid4().hex[:8]}{safe_ext}"
+    dest_path = uploads_dir / safe_filename
+    if not _is_safe_path_within(uploads_dir, dest_path, must_exist=False):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid upload path.")
+
+    dest_path.write_bytes(payload)
+    return kind, f"/uploads/{safe_filename}", raw_name or safe_filename
 
 
 @dataclass
@@ -200,7 +302,9 @@ class ProblemCreateRequest(BaseModel):
     starter_code: str = Field(default="", max_length=MAX_SOURCE_BYTES)
     grading_mode: GradingMode = "test_case"
     execution_mode: ExecutionMode = "auto_grade"
+    match_mode: MatchMode = "normalized"
     reference_output_note: str = Field(default="", max_length=8_000)
+    rubric: list[str] = Field(default_factory=list)
     time_limit_seconds: float = Field(default=5.0, gt=0.1, le=30.0)
     memory_limit_mb: int = Field(default=128, ge=32, le=512)
     test_cases: list[TestCase] = Field(default_factory=list)
@@ -234,8 +338,12 @@ def _sanitize_problem_for_client(problem: ProblemDefinition) -> dict[str, Any]:
         "starter_code": problem.starter_code,
         "grading_mode": problem.grading_mode,
         "execution_mode": problem.execution_mode,
+        "match_mode": problem.match_mode,
         "manual_image_url": problem.manual_image_url,
+        "manual_document_url": problem.manual_document_url,
+        "manual_document_name": problem.manual_document_name,
         "reference_output_note": problem.reference_output_note,
+        "rubric": problem.rubric,
         "time_limit_seconds": problem.time_limit_seconds,
         "memory_limit_mb": problem.memory_limit_mb,
         "sample_cases": visible_cases,
@@ -352,9 +460,9 @@ def create_app(
             try:
                 form = await request.form()
                 fields = {k: str(v) for k, v in form.items() if not hasattr(v, "read")}
-                maybe_file = form.get("manual_image")
+                maybe_file = form.get("manual_file") or form.get("manual_image")
                 if maybe_file is not None and hasattr(maybe_file, "read") and getattr(maybe_file, "filename", None):
-                    raw_bytes = await maybe_file.read(MAX_IMAGE_BYTES + 1)
+                    raw_bytes = await maybe_file.read(MAX_MANUAL_FILE_BYTES + 1)
                     uploaded_file = _UploadedImageData(
                         filename=str(getattr(maybe_file, "filename", "")),
                         content_type=str(getattr(maybe_file, "content_type", "") or ""),
@@ -373,6 +481,18 @@ def create_app(
                     detail=f"Invalid test_cases JSON: {exc}",
                 ) from exc
 
+            raw_rubric = (fields.get("rubric") or "[]").strip()
+            try:
+                if raw_rubric.startswith("["):
+                    parsed_rubric = [str(item).strip() for item in json.loads(raw_rubric) if str(item).strip()]
+                else:
+                    parsed_rubric = [line.strip() for line in raw_rubric.splitlines() if line.strip()]
+            except json.JSONDecodeError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Invalid rubric JSON: {exc}",
+                ) from exc
+
             raw_payload: dict[str, Any] = {
                 "id": fields.get("id") or None,
                 "title": fields.get("title") or "",
@@ -380,7 +500,9 @@ def create_app(
                 "starter_code": fields.get("starter_code") or "",
                 "grading_mode": fields.get("grading_mode") or "test_case",
                 "execution_mode": fields.get("execution_mode") or "auto_grade",
+                "match_mode": fields.get("match_mode") or "normalized",
                 "reference_output_note": fields.get("reference_output_note") or "",
+                "rubric": parsed_rubric,
                 "time_limit_seconds": fields.get("time_limit_seconds") or 5.0,
                 "memory_limit_mb": fields.get("memory_limit_mb") or 128,
                 "test_cases": parsed_cases,
@@ -417,10 +539,17 @@ def create_app(
             )
 
         manual_image_url: str | None = None
+        manual_document_url: str | None = None
+        manual_document_name: str | None = None
         if uploaded_file is not None:
-            manual_image_url = _save_uploaded_manual_image(
+            asset_kind, asset_url, orig_name = _save_uploaded_manual_asset(
                 uploaded_file, problem_id, uploads_dir
             )
+            if asset_kind == "image":
+                manual_image_url = asset_url
+            else:
+                manual_document_url = asset_url
+                manual_document_name = orig_name
 
         effective_grading_mode: GradingMode = (
             "sandbox_review"
@@ -437,11 +566,13 @@ def create_app(
                 detail="Test-Case Mode requires at least one test case.",
             )
 
-        if not req.description.strip() and not manual_image_url:
+        if not req.description.strip() and not manual_image_url and not manual_document_url:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Provide problem statement text and/or an uploaded lab-manual image.",
+                detail="Provide problem statement text and/or an uploaded lab-manual image or document.",
             )
+
+        clean_rubric = [item.strip() for item in req.rubric if item.strip()]
 
         problem = ProblemDefinition(
             id=problem_id,
@@ -450,8 +581,12 @@ def create_app(
             starter_code=req.starter_code,
             grading_mode=effective_grading_mode,
             execution_mode=effective_execution_mode,
+            match_mode=req.match_mode,
             manual_image_url=manual_image_url,
+            manual_document_url=manual_document_url,
+            manual_document_name=manual_document_name,
             reference_output_note=req.reference_output_note.strip(),
+            rubric=clean_rubric,
             time_limit_seconds=req.time_limit_seconds,
             memory_limit_mb=req.memory_limit_mb,
             test_cases=[] if effective_grading_mode == "sandbox_review" else req.test_cases,
@@ -483,7 +618,9 @@ def create_app(
             reference_code=payload.reference_code,
             grading_mode=problem.grading_mode,
             execution_mode=problem.execution_mode,
+            match_mode=problem.match_mode,
             reference_output_note=problem.reference_output_note,
+            rubric=problem.rubric,
             time_limit_seconds=problem.time_limit_seconds,
             memory_limit_mb=problem.memory_limit_mb,
             priority=payload.priority,
@@ -542,6 +679,8 @@ def create_app(
             "attempt": record.attempt,
             "max_retries": record.max_retries,
             "queue_position": queue_pos,
+            "match_mode": grade_data.get("match_mode") if grade_data else "normalized",
+            "rubric": grade_data.get("rubric", []) if grade_data else [],
             "score": grade_data["score"] if grade_data else None,
             "passed": grade_data["passed"] if grade_data else None,
             "total": grade_data["total"] if grade_data else None,
@@ -609,6 +748,7 @@ def create_app(
                 "score": rec.grade.score if rec.grade else None,
                 "passed": rec.grade.passed if rec.grade else None,
                 "total": rec.grade.total if rec.grade else None,
+                "rubric": rec.grade.rubric if rec.grade else [],
                 "sandbox_output": rec.grade.sandbox_output.model_dump()
                 if rec.grade and rec.grade.sandbox_output
                 else None,
