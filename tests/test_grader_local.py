@@ -999,6 +999,83 @@ def test_durable_sqlite_persistence_disconnects_threshold_and_gradebook(tmp_path
     assert any(r["student_id"] == "stu_a" and r["disconnect_count"] == "1" for r in csv_rows)
 
 
+def test_worker_pool_concurrency_and_artifacts(tmp_path: Path) -> None:
+    """Verify multi-thread worker pool drains concurrent jobs and saves JSON artifacts."""
+    pytest.importorskip("fastapi")
+    import time as time_mod
+    from backend.app import create_app
+    from backend.persistence import SQLiteStore
+
+    class SlowStubRunner:
+        def run(self, source_code: str, stdin_data: str = "") -> SandboxResult:
+            time_mod.sleep(0.02)
+            a, b = map(int, stdin_data.split())
+            return SandboxResult(status="ok", stdout=f"{a + b}\n", stderr="", duration_ms=20.0)
+
+    problems_dir = Path(__file__).resolve().parent
+    artifacts_dir = tmp_path / "artifacts"
+    db_file = tmp_path / "data" / "pool.db"
+    worker = QueueWorker(
+        runner=SlowStubRunner(),
+        problems_dir=problems_dir,
+        force_memory=True,
+        storage=SQLiteStore(db_file),
+        artifacts_dir=artifacts_dir,
+        worker_count=4,
+    )
+    app = create_app(
+        worker=worker,
+        problems_dir=problems_dir,
+        uploads_dir=tmp_path / "uploads",
+        artifacts_dir=artifacts_dir,
+        db_path=None,
+        start_worker=False,
+    )
+
+    worker.start_background(poll_interval=0.01)
+    try:
+        health = worker.health_summary()
+        assert health["worker_pool_size"] == 4
+        assert health["active_workers"] == 4
+        assert health["worker_alive"] is True
+
+        sub_ids = []
+        for idx in range(8):
+            payload = json.dumps(
+                {
+                    "problem_id": "sum-two-numbers",
+                    "student_id": f"pool-{idx}",
+                    "source_code": "a, b = map(int, input().split())\nprint(a + b)\n",
+                }
+            ).encode("utf-8")
+            sc, _, body = _asgi_request(
+                app, "POST", "/submissions", headers={"content-type": "application/json"}, body=payload
+            )
+            assert sc == 202
+            sub_ids.append(json.loads(body)["submission_id"])
+
+        deadline = time_mod.time() + 5.0
+        while time_mod.time() < deadline:
+            if all(worker.get_result(sid) and worker.get_result(sid).status == "completed" for sid in sub_ids):
+                break
+            time_mod.sleep(0.05)
+
+        for sid in sub_ids:
+            sc_poll, _, poll_body = _asgi_request(app, "GET", f"/submissions/{sid}")
+            assert sc_poll == 200
+            polled = json.loads(poll_body)
+            assert polled["status"] == "completed"
+            assert polled["score"] == 100.0
+            assert polled["artifact_url"] == f"/artifacts/{sid}.json"
+
+            sc_art, _, art_body = _asgi_request(app, "GET", polled["artifact_url"])
+            assert sc_art == 200
+            assert json.loads(art_body)["submission_id"] == sid
+    finally:
+        worker.stop()
+
+
+
 
 
 

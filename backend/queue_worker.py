@@ -40,6 +40,7 @@ REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 QUEUE_NAME = os.getenv("CODE_LAB_QUEUE", "code_lab:jobs")
 RESULT_PREFIX = os.getenv("CODE_LAB_RESULT_PREFIX", "code_lab:result")
 DEFAULT_PROBLEMS_DIR = Path(__file__).resolve().parent.parent / "tests"
+DEFAULT_WORKERS = max(1, int(os.getenv("CODE_LAB_WORKERS", "4")))
 DEFAULT_MAX_RETRIES = 2
 
 JobStatus = Literal["queued", "retrying", "running", "completed", "failed"]
@@ -112,6 +113,8 @@ class QueueWorker:
         problems_dir: Path = DEFAULT_PROBLEMS_DIR,
         force_memory: bool = False,
         storage: SQLiteStore | None = None,
+        artifacts_dir: Path | None = None,
+        worker_count: int = DEFAULT_WORKERS,
     ) -> None:
         self.redis_url = redis_url
         self.queue_name = queue_name
@@ -119,6 +122,10 @@ class QueueWorker:
         self.problems_dir = Path(problems_dir)
         self.grader = Grader(runner=runner)
         self._storage = storage
+        self.artifacts_dir = Path(artifacts_dir) if artifacts_dir is not None else None
+        if self.artifacts_dir is not None:
+            self.artifacts_dir.mkdir(parents=True, exist_ok=True)
+        self.worker_count = max(1, worker_count)
 
         self._lock = threading.Lock()
         self._seq_counter = 0
@@ -131,6 +138,7 @@ class QueueWorker:
         self._fallback_reason: str | None = "Forced in-memory mode." if force_memory else None
         self._stop_event = threading.Event()
         self._worker_thread: threading.Thread | None = None
+        self._worker_threads: list[threading.Thread] = []
 
         if not force_memory:
             client, err = self._try_connect_redis(redis_url)
@@ -199,11 +207,24 @@ class QueueWorker:
             self._seq_counter += 1
             return self._seq_counter
 
+    def _write_artifact(self, record: SubmissionRecord, payload: str) -> None:
+        """Persist a JSON artifact for terminal submission states when artifacts_dir is configured."""
+        if self.artifacts_dir is None or record.status not in ("completed", "failed"):
+            return
+        try:
+            self.artifacts_dir.mkdir(parents=True, exist_ok=True)
+            artifact_path = (self.artifacts_dir / f"{record.submission_id}.json").resolve()
+            if artifact_path.is_relative_to(self.artifacts_dir.resolve()):
+                artifact_path.write_text(payload, encoding="utf-8")
+        except OSError:
+            pass
+
     def _save_record(self, record: SubmissionRecord) -> None:
         record.updated_at = time.time()
         payload = record.model_dump_json()
         if self._storage is not None:
             self._storage.save_submission_record(record.submission_id, record.created_at, payload)
+        self._write_artifact(record, payload)
 
         if self._redis_client is not None:
             try:
@@ -444,16 +465,20 @@ class QueueWorker:
         return records
 
     def health_summary(self) -> dict[str, Any]:
-        """Return live queue health, backend mode, and worker liveness."""
+        """Return live queue health, worker pool status, and persistence paths."""
+        alive_threads = [t for t in self._worker_threads if t.is_alive()]
         return {
             "status": "ok",
             "queue_backend": self.backend_mode,
             "durable_storage": str(self._storage.db_path) if self._storage is not None else "none",
+            "artifacts_dir": str(self.artifacts_dir) if self.artifacts_dir is not None else "none",
             "redis_connected": self._redis_client is not None,
             "fallback_active": self._redis_client is None,
             "fallback_reason": self._fallback_reason,
             "queue_depth": self.queue_depth(),
-            "worker_alive": bool(self._worker_thread is not None and self._worker_thread.is_alive()),
+            "worker_pool_size": self.worker_count,
+            "active_workers": len(alive_threads),
+            "worker_alive": len(alive_threads) > 0,
         }
 
     def _pop_job_payload(self, timeout: int = 1) -> str | None:
@@ -724,24 +749,33 @@ class QueueWorker:
             if processed is None and self.backend_mode == "memory":
                 self._stop_event.wait(poll_interval)
 
-    def start_background(self, poll_interval: float = 0.05) -> None:
-        """Start the worker loop in a daemon thread."""
-        if self._worker_thread is not None and self._worker_thread.is_alive():
+    def start_background(self, poll_interval: float = 0.05, num_workers: int | None = None) -> None:
+        """Start a concurrent worker pool of daemon threads."""
+        alive = [t for t in self._worker_threads if t.is_alive()]
+        if alive:
             return
+        pool_size = max(1, num_workers if num_workers is not None else self.worker_count)
         self._stop_event.clear()
-        self._worker_thread = threading.Thread(
-            target=self.run_forever,
-            kwargs={"poll_interval": poll_interval},
-            daemon=True,
-            name="code-lab-worker",
-        )
-        self._worker_thread.start()
+        self._worker_threads = []
+        for idx in range(pool_size):
+            thread = threading.Thread(
+                target=self.run_forever,
+                kwargs={"poll_interval": poll_interval},
+                daemon=True,
+                name=f"code-lab-worker-{idx + 1}",
+            )
+            thread.start()
+            self._worker_threads.append(thread)
+        self._worker_thread = self._worker_threads[0] if self._worker_threads else None
 
     def stop(self) -> None:
-        """Signal the worker loop to stop cleanly."""
+        """Signal all worker pool threads to stop cleanly."""
         self._stop_event.set()
-        if self._worker_thread is not None and self._worker_thread.is_alive():
-            self._worker_thread.join(timeout=2.0)
+        for thread in self._worker_threads:
+            if thread.is_alive():
+                thread.join(timeout=2.0)
+        self._worker_threads = []
+        self._worker_thread = None
 
 
 if __name__ == "__main__":

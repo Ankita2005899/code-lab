@@ -81,18 +81,32 @@ docker load -i code-lab-python.tar
 
 ---
 
-## 4. Run the Server
+## 4. Run the Server (Local or Classroom LAN)
 
-Start FastAPI with auto-reload (also starts an embedded background `QueueWorker` thread):
+Start FastAPI with an embedded concurrent worker pool (`CODE_LAB_WORKERS=4` by default) and durable SQLite + JSON artifact storage (`data/codelab.db`, `artifacts/`):
 
 ```powershell
-uvicorn backend.app:app --reload
+# Local single-PC testing:
+uvicorn backend.app:app --reload --port 8002
+
+# Classroom / Lab LAN hosting (accessible by students on the local network):
+$env:CODE_LAB_WORKERS="4"
+uvicorn backend.app:app --host 0.0.0.0 --port 8002
 ```
 
 Open in your browser:
-- **Student Code Lab:** `http://127.0.0.1:8000/`
-- **Faculty Live Diff Console:** `http://127.0.0.1:8000/teacher`
-- **Health Check:** `http://127.0.0.1:8000/health`
+- **Student Code Lab:** `http://127.0.0.1:8002/` (or `http://<HOST_LAN_IP>:8002/` on student PCs)
+- **Faculty Live Diff Console:** `http://127.0.0.1:8002/teacher`
+- **Health Check:** `http://127.0.0.1:8002/health`
+- **Gradebook Exports:** `http://127.0.0.1:8002/faculty/gradebook?format=csv` and `?format=json`
+
+### Optional Environment Variables (Offline / LAN Configuration)
+- `CODE_LAB_WORKERS` (default `4`): Number of concurrent worker pool threads.
+- `CODE_LAB_DATA_DIR` (default `data/`): SQLite database directory (`codelab.db`).
+- `CODE_LAB_ARTIFACTS_DIR` (default `artifacts/`): Per-submission JSON report artifacts.
+- `CODE_LAB_UPLOADS_DIR` (default `uploads/`): Teacher-uploaded lab-manual images and PDF/TXT/MD files.
+- `CODE_LAB_PROBLEMS_DIR` (default `tests/`): Stored problem definition JSON files.
+- `REDIS_URL` (default `redis://localhost:6379/0`): Optional Redis broker (falls back cleanly to in-memory + SQLite if unreachable).
 
 *(Optional)* Run extra external worker processes when using Redis:
 

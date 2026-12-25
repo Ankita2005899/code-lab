@@ -9,6 +9,7 @@ venv/
 Thumbs.db
 uploads/
 data/
+artifacts/
 *.db
 *.db-wal
 *.db-shm

@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import re
 import uuid
 from contextlib import asynccontextmanager
@@ -33,10 +34,12 @@ from backend.queue_worker import QueueWorker, SubmissionJob, SubmissionRecord
 from backend.sandbox_runner import MAX_SOURCE_BYTES
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-FRONTEND_DIR = BASE_DIR / "frontend"
-PROBLEMS_DIR = BASE_DIR / "tests"
-UPLOADS_DIR = BASE_DIR / "uploads"
-DEFAULT_DB_PATH = BASE_DIR / "data" / "codelab.db"
+FRONTEND_DIR = Path(os.getenv("CODE_LAB_FRONTEND_DIR", str(BASE_DIR / "frontend")))
+PROBLEMS_DIR = Path(os.getenv("CODE_LAB_PROBLEMS_DIR", str(BASE_DIR / "tests")))
+UPLOADS_DIR = Path(os.getenv("CODE_LAB_UPLOADS_DIR", str(BASE_DIR / "uploads")))
+DATA_DIR = Path(os.getenv("CODE_LAB_DATA_DIR", str(BASE_DIR / "data")))
+ARTIFACTS_DIR = Path(os.getenv("CODE_LAB_ARTIFACTS_DIR", str(BASE_DIR / "artifacts")))
+DEFAULT_DB_PATH = DATA_DIR / "codelab.db"
 
 SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
@@ -454,19 +457,26 @@ def create_app(
     problems_dir: Path = PROBLEMS_DIR,
     frontend_dir: Path = FRONTEND_DIR,
     uploads_dir: Path = UPLOADS_DIR,
+    artifacts_dir: Path | None = ARTIFACTS_DIR,
     telemetry_store: ExamTelemetryStore | None = None,
     db_path: Path | None = DEFAULT_DB_PATH,
     start_worker: bool = True,
 ) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     storage = SQLiteStore(db_path) if db_path is not None else None
-    active_worker = worker or QueueWorker(problems_dir=problems_dir, storage=storage)
+    active_worker = worker or QueueWorker(
+        problems_dir=problems_dir,
+        storage=storage,
+        artifacts_dir=artifacts_dir,
+    )
     active_telemetry = telemetry_store or ExamTelemetryStore(
         redis_url=active_worker.redis_url,
         force_memory=(active_worker.backend_mode == "memory"),
         storage=storage,
     )
     uploads_dir.mkdir(parents=True, exist_ok=True)
+    if artifacts_dir is not None:
+        artifacts_dir.mkdir(parents=True, exist_ok=True)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -844,6 +854,11 @@ def create_app(
             else None
         )
         grade_data = record.grade.model_dump() if record.grade else None
+        artifact_url = (
+            f"/artifacts/{record.submission_id}.json"
+            if artifacts_dir is not None and record.status in ("completed", "failed")
+            else None
+        )
         return {
             "submission_id": record.submission_id,
             "student_id": record.student_id,
@@ -855,6 +870,7 @@ def create_app(
             "exam_session_id": record.exam_session_id,
             "tab_switch_count": record.tab_switch_count,
             "code_sha256": record.code_sha256,
+            "artifact_url": artifact_url,
             "priority": record.priority,
             "attempt": record.attempt,
             "max_retries": record.max_retries,
@@ -1052,6 +1068,13 @@ def create_app(
         StaticFiles(directory=str(uploads_dir.resolve())),
         name="uploads",
     )
+
+    if artifacts_dir is not None:
+        application.mount(
+            "/artifacts",
+            StaticFiles(directory=str(artifacts_dir.resolve())),
+            name="artifacts",
+        )
 
     if frontend_dir.exists():
         teacher_file = (frontend_dir / "teacher.html").resolve()
