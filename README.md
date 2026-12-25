@@ -10,18 +10,21 @@ Offline-first Python coding lab and automated grading platform built with **Fast
 code-lab/
 ├── backend/
 │   ├── __init__.py
-│   ├── app.py              # FastAPI routes & static frontend serving
-│   ├── queue_worker.py     # Redis / in-memory fallback submission worker
-│   ├── sandbox_runner.py   # Hardened Docker runner (ok, tle, mle, re)
-│   ├── grader.py           # Test-case runner & hidden-output redaction
-│   └── diff_checker.py     # Live stdout diff & AST/token similarity checker
+│   ├── app.py              # FastAPI routes, uploads, gradebooks & static serving
+│   ├── queue_worker.py     # Concurrent worker pool (Redis + SQLite/memory fallback)
+│   ├── sandbox_runner.py   # Hardened Docker runner (AC, WA, TLE, MLE, RE)
+│   ├── grader.py           # Test-case & sandbox_review grader + hidden redaction
+│   ├── diff_checker.py     # Exact/normalized line diff & AST/token similarity
+│   ├── exam_telemetry.py   # Server-side exam timers, tab/disconnect logs, SHA-256 audit
+│   └── persistence.py      # Durable SQLite WAL storage across restarts
 ├── frontend/
-│   ├── index.html          # Student Code Lab UI
-│   ├── teacher.html        # Faculty Live Diff Dashboard
-│   └── styles.css          # Offline-ready dark theme styles
+│   ├── index.html          # Bright animated Student Workspace + History & Telemetry
+│   ├── teacher.html        # Faculty Console (Problem Builder, Similarity Table, Audit)
+│   └── styles.css          # Offline-ready bright light theme & reduced-motion CSS
 ├── tests/
-│   ├── sample_problem.json # 4-case sample problem (public + hidden edge case)
-│   └── test_grader_local.py# Offline pytest smoke tests
+│   ├── sample_problem.json # 4-case seed problem (public + hidden edge case)
+│   ├── smoke_test.py       # Standalone quick smoke test (pass, TLE, RE, AST diff)
+│   └── test_grader_local.py# Full offline pytest suite (13 tests)
 ├── docker/
 │   └── Dockerfile.python   # Minimal Python 3.12 non-root sandbox image
 └── requirements.txt
@@ -118,11 +121,34 @@ python -m backend.queue_worker
 
 ## 5. Run Offline Smoke Tests
 
-Run the mocked Docker `pytest` suite (executes in < 1 second without needing a running Docker daemon or Redis):
+Run the quick 4-check standalone smoke script (normal pass, TLE, RE, AST similarity):
+
+```powershell
+python tests/smoke_test.py
+```
+
+Run the full mocked-Docker `pytest` suite (all 13 offline tests):
 
 ```powershell
 python -m pytest -v tests/test_grader_local.py
 ```
+
+---
+
+## 6. Remaining Manual Setup Steps (Host Machine)
+
+1. **Install & Start Docker Desktop** (not currently installed on `PATH` on this PC) so real student submissions execute inside isolated containers rather than returning `Docker executable 'docker' was not found`.
+2. **Build the Sandbox Container Image** once Docker is running:
+   ```powershell
+   docker build -t code-lab-python:3.12 -f docker/Dockerfile.python .
+   ```
+3. *(Optional)* **Install `python-multipart` & Start Redis** for native Starlette form parsing and multi-process worker scaling:
+   ```powershell
+   pip install -r requirements.txt
+   docker run -d --name code-lab-redis -p 6379:6379 redis:7-alpine
+   ```
+   *(If skipped, the built-in stdlib multipart parser, SQLite `data/codelab.db`, and in-memory queue fallback still work automatically.)*
+4. **Firewall / LAN Port Allowance** if students connect from other lab PCs on `http://<HOST_LAN_IP>:8002/`.
 
 ---
 
