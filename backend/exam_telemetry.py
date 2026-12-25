@@ -59,6 +59,7 @@ class ExamSession(BaseModel):
     lock_reason: str = ""
     tab_switch_count: int = 0
     disconnect_count: int = 0
+    reconnect_count: int = 0
     submission_ids: list[str] = Field(default_factory=list)
     events: list[TelemetryEvent] = Field(default_factory=list)
 
@@ -95,6 +96,7 @@ class ExamSession(BaseModel):
             "lock_reason": self.lock_reason,
             "tab_switch_count": self.tab_switch_count,
             "disconnect_count": self.disconnect_count,
+            "reconnect_count": self.reconnect_count,
             "submission_count": len(self.submission_ids),
             "submission_ids": list(self.submission_ids),
             "events": [ev.model_dump() for ev in self.events[-25:]],
@@ -270,6 +272,8 @@ class ExamTelemetryStore:
             session.tab_switch_count += 1
         elif event_type == "client_disconnect":
             session.disconnect_count += 1
+        elif event_type == "client_reconnect":
+            session.reconnect_count += 1
 
         event = TelemetryEvent(
             session_id=session.session_id,

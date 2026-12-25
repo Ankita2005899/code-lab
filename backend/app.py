@@ -831,6 +831,45 @@ def create_app(
             "created_at": record.created_at,
         }
 
+    @application.get("/submissions")
+    def list_submissions_history(
+        response: Response,
+        student_id: str | None = Query(default=None, max_length=64),
+        problem_id: str | None = Query(default=None, max_length=64),
+        limit: int = Query(default=25, ge=1, le=200),
+    ) -> dict[str, Any]:
+        """Return submission history (filtered optionally by student_id and/or problem_id)."""
+        response.headers["Cache-Control"] = "no-store"
+        records = active_worker.list_results(limit=200)
+        filtered: list[dict[str, Any]] = []
+        for rec in records:
+            if student_id and rec.student_id != student_id.strip():
+                continue
+            if problem_id and rec.problem_id != problem_id.strip():
+                continue
+            filtered.append(
+                {
+                    "submission_id": rec.submission_id,
+                    "student_id": rec.student_id,
+                    "problem_id": rec.problem_id,
+                    "status": rec.status,
+                    "grading_mode": rec.grading_mode,
+                    "execution_mode": rec.execution_mode,
+                    "needs_faculty_review": rec.needs_faculty_review,
+                    "verdict": rec.grade.verdict if rec.grade else ("RE" if rec.status == "failed" else None),
+                    "score": rec.grade.score if rec.grade else None,
+                    "passed": rec.grade.passed if rec.grade else None,
+                    "total": rec.grade.total if rec.grade else None,
+                    "code_sha256": rec.code_sha256,
+                    "created_at": rec.created_at,
+                    "started_at": rec.started_at,
+                    "completed_at": rec.completed_at,
+                }
+            )
+            if len(filtered) >= limit:
+                break
+        return {"submissions": filtered, "count": len(filtered)}
+
     @application.get("/submissions/{submission_id}")
     def get_submission(submission_id: str, response: Response) -> dict[str, Any]:
         """Return live submission status, queue position, retry state, and grading results."""
@@ -888,6 +927,7 @@ def create_app(
             "error": record.error,
             "retry_history": record.retry_history,
             "created_at": record.created_at,
+            "started_at": record.started_at,
             "updated_at": record.updated_at,
             "completed_at": record.completed_at,
         }
@@ -953,6 +993,11 @@ def create_app(
                     if rec.exam_session_id and rec.exam_session_id in sessions_by_id
                     else 0
                 ),
+                "reconnect_count": (
+                    sessions_by_id[rec.exam_session_id].reconnect_count
+                    if rec.exam_session_id and rec.exam_session_id in sessions_by_id
+                    else 0
+                ),
                 "code_sha256": rec.code_sha256,
                 "priority": rec.priority,
                 "attempt": rec.attempt,
@@ -967,6 +1012,7 @@ def create_app(
                 else None,
                 "source_code": rec.source_code,
                 "created_at": rec.created_at,
+                "started_at": rec.started_at,
                 "updated_at": rec.updated_at,
                 "completed_at": rec.completed_at,
                 "error_code": rec.error_code,
@@ -1018,9 +1064,11 @@ def create_app(
                     "total": rec.grade.total if rec.grade else None,
                     "tab_switch_count": sess.tab_switch_count if sess else rec.tab_switch_count,
                     "disconnect_count": sess.disconnect_count if sess else 0,
+                    "reconnect_count": sess.reconnect_count if sess else 0,
                     "exam_session_id": rec.exam_session_id or "",
                     "code_sha256": rec.code_sha256,
                     "created_at": rec.created_at,
+                    "started_at": rec.started_at,
                     "completed_at": rec.completed_at,
                 }
             )
@@ -1041,9 +1089,11 @@ def create_app(
                 "total",
                 "tab_switch_count",
                 "disconnect_count",
+                "reconnect_count",
                 "exam_session_id",
                 "code_sha256",
                 "created_at",
+                "started_at",
                 "completed_at",
             ]
             writer = csv.DictWriter(buf, fieldnames=fieldnames)

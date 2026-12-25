@@ -938,6 +938,14 @@ def test_durable_sqlite_persistence_disconnects_threshold_and_gradebook(tmp_path
         body=json.dumps({"session_id": sess_a_id, "event_type": "client_disconnect", "detail": "offline"}).encode("utf-8"),
     )
     assert json.loads(dis_body)["disconnect_count"] == 1
+    _, _, rec_body = _asgi_request(
+        app_1,
+        "POST",
+        "/exam/telemetry",
+        headers={"content-type": "application/json"},
+        body=json.dumps({"session_id": sess_a_id, "event_type": "client_reconnect", "detail": "online"}).encode("utf-8"),
+    )
+    assert json.loads(rec_body)["reconnect_count"] == 1
 
     submissions = [
         ("stu_a", "x, y = map(int, input().split())\nprint(x + y)\n", sess_a_id),
@@ -992,6 +1000,17 @@ def test_durable_sqlite_persistence_disconnects_threshold_and_gradebook(tmp_path
     stu_a_row = [r for r in gb_data["gradebook"] if r["student_id"] == "stu_a"][0]
     assert stu_a_row["score"] == 100.0
     assert stu_a_row["disconnect_count"] == 1
+    assert stu_a_row["reconnect_count"] == 1
+    assert stu_a_row["started_at"] is not None
+
+    # 3. Student submission history endpoint returns filtered history with run timestamps
+    sc_hist, _, hist_body = _asgi_request(app_2, "GET", "/submissions?student_id=stu_a&problem_id=sum-two-numbers")
+    assert sc_hist == 200
+    hist_json = json.loads(hist_body)
+    assert hist_json["count"] == 1
+    assert hist_json["submissions"][0]["verdict"] == "AC"
+    assert hist_json["submissions"][0]["started_at"] is not None
+    assert hist_json["submissions"][0]["completed_at"] >= hist_json["submissions"][0]["started_at"]
 
     sc_gb_csv, csv_headers, gb_csv_body = _asgi_request(app_2, "GET", "/faculty/gradebook?format=csv")
     assert sc_gb_csv == 200

@@ -571,7 +571,7 @@
               ? `${sub.verdict ? `${sub.verdict} • ` : ""}sandbox_review`
               : "--";
           const auditMeta = sub.code_sha256
-            ? `<div class="case-meta">sha256:${escapeHtml(sub.code_sha256.slice(0, 10))} &bull; switches: ${Number(sub.tab_switch_count || 0)} &bull; disconnects: ${Number(sub.disconnect_count || 0)}</div>`
+            ? `<div class="case-meta">sha256:${escapeHtml(sub.code_sha256.slice(0, 10))} &bull; switches: ${Number(sub.tab_switch_count || 0)} &bull; disconnects: ${Number(sub.disconnect_count || 0)} &bull; reconnects: ${Number(sub.reconnect_count || 0)}</div>`
             : "";
           return `
             <tr>
@@ -595,12 +595,15 @@
           const id = btn.getAttribute("data-id");
           const sub = allSubmissions.find((s) => s.submission_id === id);
           if (!sub) return;
+          const fmtTs = (ts) => (ts ? new Date(Number(ts) * 1000).toLocaleTimeString([], { hour12: false }) : "--");
+          const timingSummary = `Timestamps: queued ${fmtTs(sub.created_at)} | run ${fmtTs(sub.started_at)} | done ${fmtTs(sub.completed_at)}`;
           const rubricSummary =
             Array.isArray(sub.rubric) && sub.rubric.length > 0
               ? `--- Faculty Rubric ---\n${sub.rubric.map((r, i) => `${i + 1}. [ ] ${r}`).join("\n")}`
               : "";
           const sandboxSummary = sub.sandbox_output
             ? [
+                timingSummary,
                 `Status: ${sub.sandbox_output.status} (${sub.sandbox_output.duration_ms} ms)`,
                 rubricSummary,
                 `--- stdout ---\n${sub.sandbox_output.stdout || "(empty)"}`,
@@ -608,7 +611,7 @@
               ]
                 .filter(Boolean)
                 .join("\n\n")
-            : rubricSummary;
+            : [timingSummary, rubricSummary].filter(Boolean).join("\n\n");
           openDiffModal({
             labelA: `${sub.student_id} (${sub.submission_id})`,
             codeA: sub.source_code || "",
@@ -795,6 +798,14 @@
           const pillCls =
             sess.status === "active" ? "passed" : sess.status === "locked" ? "review" : "failed";
           const nextLock = !sess.locked;
+          const recentEvents = (sess.events || [])
+            .slice(-4)
+            .reverse()
+            .map((ev) => {
+              const t = new Date(Number(ev.server_ts || 0) * 1000).toLocaleTimeString([], { hour12: false });
+              return `[${t}] ${ev.event_type}: ${ev.detail || ""}`;
+            })
+            .join("\n");
           return `
             <article class="case-card ${(sess.tab_switch_count > 0 || sess.disconnect_count > 0) ? "review-card" : ""}" style="--stagger-index: ${idx};">
               <div class="case-header">
@@ -802,8 +813,9 @@
                 <span class="status-pill ${pillCls}">${escapeHtml(sess.status)}</span>
               </div>
               <div class="case-meta">
-                Timer: ${mins}:${secs} &bull; Tab switches: ${Number(sess.tab_switch_count || 0)} &bull; Disconnects: ${Number(sess.disconnect_count || 0)} &bull; Submissions: ${Number(sess.submission_count || 0)}
+                Timer: ${mins}:${secs} &bull; Switches: ${Number(sess.tab_switch_count || 0)} &bull; Disconnects: ${Number(sess.disconnect_count || 0)} &bull; Reconnects: ${Number(sess.reconnect_count || 0)} &bull; Runs: ${Number(sess.submission_count || 0)}
               </div>
+              ${recentEvents ? `<pre class="io-block">${escapeHtml(recentEvents)}</pre>` : ""}
               <div class="actions">
                 <button
                   type="button"

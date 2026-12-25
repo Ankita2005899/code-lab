@@ -129,6 +129,30 @@
           <p class="muted">Click <strong>Run &amp; Grade</strong> to execute your code inside the sandbox.</p>
         </div>
       </section>
+
+      <section class="panel" style="--stagger-index: 3;">
+        <div class="panel-header">
+          <h2>Submission History</h2>
+          <button id="refresh-history-btn" type="button" class="btn secondary">Refresh History</button>
+        </div>
+        <div style="overflow-x: auto;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Submission</th>
+                <th>Verdict / Score</th>
+                <th>Compile / Run Timestamps</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="history-tbody">
+              <tr>
+                <td colspan="4" class="muted">No submissions recorded yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
     </div>
   </main>
 
@@ -172,6 +196,8 @@
     const execTimeReadout = document.getElementById("exec-time-readout");
     const errorBanner = document.getElementById("error-banner");
     const resultsGrid = document.getElementById("test-results-grid");
+    const historyTbody = document.getElementById("history-tbody");
+    const refreshHistoryBtn = document.getElementById("refresh-history-btn");
 
     let problemsById = {};
     let activeProblem = null;
@@ -532,6 +558,70 @@
       }
 
       initServerExamSession(false);
+      loadSubmissionHistory();
+    }
+
+    function formatTs(epochSec) {
+      if (!epochSec) return "--";
+      return new Date(Number(epochSec) * 1000).toLocaleTimeString([], { hour12: false });
+    }
+
+    async function loadSubmissionHistory() {
+      if (!activeProblem) return;
+      const sid = encodeURIComponent(studentIdInput.value.trim() || "anonymous");
+      const pid = encodeURIComponent(activeProblem.id);
+      try {
+        const res = await fetch(`/submissions?student_id=${sid}&problem_id=${pid}&limit=15`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const items = data.submissions || [];
+        if (items.length === 0) {
+          historyTbody.innerHTML = '<tr><td colspan="4" class="muted">No submissions for this problem yet.</td></tr>';
+          return;
+        }
+        historyTbody.innerHTML = items
+          .map((item) => {
+            const scoreLabel =
+              item.score !== null && item.score !== undefined
+                ? `${item.verdict || item.status} • ${item.score}% (${item.passed}/${item.total})`
+                : item.execution_mode === "sandbox_review"
+                ? `${item.verdict || "REVIEW"} • Manual Review`
+                : item.status;
+            const pillCls =
+              item.needs_faculty_review
+                ? "review"
+                : item.verdict === "AC"
+                ? "passed"
+                : item.status === "failed" || (item.verdict && item.verdict !== "AC")
+                ? "failed"
+                : item.status;
+            return `
+              <tr>
+                <td class="case-name">${escapeHtml(item.submission_id)}</td>
+                <td><span class="status-pill ${escapeHtml(pillCls)}">${escapeHtml(scoreLabel)}</span></td>
+                <td class="case-meta">Q: ${formatTs(item.created_at)} &rarr; Run: ${formatTs(item.started_at)} &rarr; Done: ${formatTs(item.completed_at)}</td>
+                <td>
+                  <button type="button" class="btn secondary view-history-btn" data-id="${escapeHtml(item.submission_id)}">
+                    View
+                  </button>
+                </td>
+              </tr>
+            `;
+          })
+          .join("");
+
+        document.querySelectorAll(".view-history-btn").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const id = btn.getAttribute("data-id");
+            const r = await fetch(`/submissions/${encodeURIComponent(id)}`);
+            if (r.ok) {
+              renderResults(await r.json());
+            }
+          });
+        });
+      } catch (_err) {
+        // Keep existing history table on transient offline error
+      }
     }
 
     async function loadProblems() {
@@ -724,6 +814,12 @@
           pollTimer = null;
           if (!isLocked) runGradeBtn.disabled = false;
           renderResults(data);
+          loadSubmissionHistory();
+          if (data.started_at || data.completed_at) {
+            appendAuditEvent(
+              `Run ${data.submission_id} (${data.verdict || data.status}) — run: ${formatTs(data.started_at)}, done: ${formatTs(data.completed_at)}`
+            );
+          }
         } else {
           const posText = data.queue_position ? `${data.status} (#${data.queue_position})` : data.status;
           setStatus(posText, data.status);
@@ -803,7 +899,11 @@
       }
     });
 
-    studentIdInput.addEventListener("change", () => initServerExamSession(false));
+    studentIdInput.addEventListener("change", () => {
+      initServerExamSession(false);
+      loadSubmissionHistory();
+    });
+    refreshHistoryBtn.addEventListener("click", loadSubmissionHistory);
     problemSelect.addEventListener("change", (e) => selectProblem(e.target.value));
     resetBtn.addEventListener("click", () => {
       if (activeProblem && !isLocked) codeEditor.value = activeProblem.starter_code || "";

@@ -97,6 +97,7 @@ class SubmissionRecord(BaseModel):
     error: str | None = None
     retry_history: list[str] = Field(default_factory=list)
     created_at: float = Field(default_factory=time.time)
+    started_at: float | None = None
     updated_at: float = Field(default_factory=time.time)
     completed_at: float | None = None
 
@@ -377,6 +378,7 @@ class QueueWorker:
                 "live_diffs": {},
                 "error_code": None,
                 "error": None,
+                "started_at": None,
                 "completed_at": None,
             }
         )
@@ -562,6 +564,7 @@ class QueueWorker:
     def _execute_job(self, job: SubmissionJob) -> SubmissionRecord:
         existing = self.get_result(job.submission_id)
         created_at = existing.created_at if existing else time.time()
+        run_started_at = time.time()
         retry_history = list(existing.retry_history) if existing else []
         is_review = (
             job.grading_mode == "sandbox_review" or job.execution_mode == "sandbox_review"
@@ -586,6 +589,7 @@ class QueueWorker:
             source_code=job.source_code,
             retry_history=retry_history,
             created_at=created_at,
+            started_at=run_started_at,
         )
         self._save_record(running_record)
 
@@ -643,6 +647,7 @@ class QueueWorker:
                 live_diffs=live_diffs,
                 retry_history=retry_history,
                 created_at=created_at,
+                started_at=run_started_at,
                 completed_at=time.time(),
             )
             self._save_record(completed_record)
@@ -668,6 +673,7 @@ class QueueWorker:
                 error=str(exc),
                 retry_history=retry_history,
                 created_at=created_at,
+                started_at=run_started_at,
                 completed_at=time.time(),
             )
             self._save_record(failed_record)
@@ -700,6 +706,7 @@ class QueueWorker:
                     error=attempt_note,
                     retry_history=updated_history,
                     created_at=created_at,
+                    started_at=run_started_at,
                 )
                 self._save_job_snapshot(next_job)
                 self._save_record(retrying_record)
@@ -725,6 +732,7 @@ class QueueWorker:
                 error=f"{exc} (after {job.attempt} attempt(s))",
                 retry_history=updated_history,
                 created_at=created_at,
+                started_at=run_started_at,
                 completed_at=time.time(),
             )
             self._save_record(failed_record)
