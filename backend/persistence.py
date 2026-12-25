@@ -119,6 +119,16 @@ class SQLiteStore:
                 ).fetchall()
         return [str(r["record_json"]) for r in rows]
 
+    def delete_submission(self, submission_id: str) -> bool:
+        """Delete a stored submission record and job snapshot by submission_id."""
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "DELETE FROM submissions WHERE submission_id = ?",
+                    (submission_id,),
+                )
+                return cur.rowcount > 0
+
     def save_exam_session(
         self,
         session_id: str,

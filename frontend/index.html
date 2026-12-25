@@ -171,7 +171,7 @@
                   <th>Language</th>
                   <th>Result</th>
                   <th>Timestamps</th>
-                  <th>Open</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody id="history-tbody">
@@ -183,6 +183,18 @@
       </details>
     </div>
   </main>
+
+  <!-- Confirmation Pop-up Modal for Student History Deletion -->
+  <div id="confirm-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+    <div class="confirm-dialog">
+      <h2 id="confirm-modal-title" style="margin: 0; color: var(--danger);">Confirm Delete</h2>
+      <p id="confirm-modal-message" style="margin: 0;">Are you sure you want to remove this submission from your history?</p>
+      <div class="actions" style="justify-content: flex-end;">
+        <button id="confirm-cancel-btn" type="button" class="btn secondary">Cancel</button>
+        <button id="confirm-ok-btn" type="button" class="btn danger">Delete</button>
+      </div>
+    </div>
+  </div>
 
   <script>
     const LANGUAGE_META = {
@@ -248,6 +260,43 @@
     const resultsGrid = document.getElementById("test-results-grid");
     const historyTbody = document.getElementById("history-tbody");
     const refreshHistoryBtn = document.getElementById("refresh-history-btn");
+    const confirmModal = document.getElementById("confirm-modal");
+    const confirmModalMessage = document.getElementById("confirm-modal-message");
+    const confirmCancelBtn = document.getElementById("confirm-cancel-btn");
+    const confirmOkBtn = document.getElementById("confirm-ok-btn");
+
+    const TRASH_ICON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg>`;
+    let pendingConfirmAction = null;
+
+    function openConfirmModal(message, onConfirm) {
+      confirmModalMessage.textContent = message;
+      pendingConfirmAction = onConfirm;
+      confirmModal.classList.add("open");
+    }
+
+    function closeConfirmModal() {
+      confirmModal.classList.remove("open");
+      pendingConfirmAction = null;
+    }
+
+    confirmCancelBtn.addEventListener("click", closeConfirmModal);
+    confirmModal.addEventListener("click", (e) => {
+      if (e.target === confirmModal) closeConfirmModal();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeConfirmModal();
+    });
+    confirmOkBtn.addEventListener("click", async () => {
+      if (!pendingConfirmAction) return;
+      const fn = pendingConfirmAction;
+      confirmOkBtn.disabled = true;
+      try {
+        await fn();
+      } finally {
+        confirmOkBtn.disabled = false;
+        closeConfirmModal();
+      }
+    });
 
     let selectedLanguage = "python";
     let problemsById = {};
@@ -613,7 +662,14 @@
                 <td class="case-meta">${escapeHtml(item.language || "python")}</td>
                 <td><span class="status-pill ${pillCls}">${escapeHtml(label)}</span></td>
                 <td class="case-meta">${formatTs(item.started_at)} &rarr; ${formatTs(item.completed_at)}</td>
-                <td><button type="button" class="btn secondary view-history-btn" data-id="${escapeHtml(item.submission_id)}">View</button></td>
+                <td>
+                  <div class="actions">
+                    <button type="button" class="btn secondary view-history-btn" data-id="${escapeHtml(item.submission_id)}">View</button>
+                    <button type="button" class="btn-icon-delete delete-history-btn" title="Delete from history" aria-label="Delete submission ${escapeHtml(item.submission_id)}" data-id="${escapeHtml(item.submission_id)}">
+                      ${TRASH_ICON_SVG}
+                    </button>
+                  </div>
+                </td>
               </tr>
             `;
           })
@@ -623,6 +679,26 @@
           btn.addEventListener("click", async () => {
             const r = await fetch(`/submissions/${encodeURIComponent(btn.getAttribute("data-id"))}`);
             if (r.ok) renderResults(await r.json());
+          });
+        });
+
+        document.querySelectorAll(".delete-history-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const subId = btn.getAttribute("data-id");
+            const currentStudent = encodeURIComponent(studentIdInput.value.trim() || "anonymous");
+            openConfirmModal(
+              `Are you sure you want to delete submission "${subId}" from your history?`,
+              async () => {
+                const delRes = await fetch(
+                  `/submissions/${encodeURIComponent(subId)}?student_id=${currentStudent}`,
+                  { method: "DELETE" }
+                );
+                if (delRes.ok) {
+                  appendAuditEvent(`Removed submission ${subId} from student history.`);
+                  await loadSubmissionHistory();
+                }
+              }
+            );
           });
         });
       } catch (_err) {}

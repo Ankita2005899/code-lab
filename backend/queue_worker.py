@@ -469,6 +469,43 @@ class QueueWorker:
                 records.append(rec)
         return records
 
+    def delete_submission(self, submission_id: str) -> bool:
+        """Delete a submission record, job snapshot, and JSON artifact if present."""
+        removed = False
+        if self._storage is not None:
+            removed = self._storage.delete_submission(submission_id) or removed
+
+        if self._redis_client is not None:
+            try:
+                deleted_cnt = self._redis_client.delete(
+                    self._result_key(submission_id),
+                    self._job_key(submission_id),
+                )
+                self._redis_client.lrem(self._index_key(), 0, submission_id)
+                removed = bool(deleted_cnt) or removed
+            except Exception as exc:
+                self._switch_to_memory(exc)
+
+        with self._lock:
+            if submission_id in self._memory_results:
+                del self._memory_results[submission_id]
+                removed = True
+            if submission_id in self._memory_jobs:
+                del self._memory_jobs[submission_id]
+            if submission_id in self._memory_order:
+                self._memory_order.remove(submission_id)
+
+        if self.artifacts_dir is not None:
+            try:
+                artifact_path = (self.artifacts_dir / f"{submission_id}.json").resolve()
+                if artifact_path.is_relative_to(self.artifacts_dir.resolve()) and artifact_path.exists():
+                    artifact_path.unlink()
+                    removed = True
+            except OSError:
+                pass
+
+        return removed
+
     def health_summary(self) -> dict[str, Any]:
         """Return live queue health, worker pool status, and persistence paths."""
         alive_threads = [t for t in self._worker_threads if t.is_alive()]

@@ -1139,6 +1139,129 @@ def test_language_selector_and_simple_test_cases(tmp_path: Path) -> None:
     assert json.loads(get_body)["language"] == "cpp"
 
 
+def test_role_protected_deletions_and_student_history_removal(tmp_path) -> None:
+    """Only staff may delete problems/test cases/uploaded assets; students may delete only their own submission history."""
+    from backend.app import create_app
+    from backend.persistence import SQLiteStore
+
+    class StubRunner:
+        def run(self, source_code: str, stdin_data: str = "") -> SandboxResult:
+            return SandboxResult(status="ok", stdout=stdin_data, stderr="", duration_ms=5.0)
+
+    problems_dir = tmp_path / "problems"
+    uploads_dir = tmp_path / "uploads"
+    artifacts_dir = tmp_path / "artifacts"
+    frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
+    worker = QueueWorker(
+        force_memory=True,
+        runner=StubRunner(),
+        problems_dir=problems_dir,
+        storage=SQLiteStore(tmp_path / "delete_roles.db"),
+        artifacts_dir=artifacts_dir,
+    )
+    app = create_app(
+        worker=worker,
+        problems_dir=problems_dir,
+        frontend_dir=frontend_dir,
+        uploads_dir=uploads_dir,
+        start_worker=False,
+    )
+
+    # 1. Teacher creates a problem with uploaded file + 1 test case via multipart/form-data
+    boundary = "----CodeLabDeleteBoundary"
+    cases_json = json.dumps([
+        {"name": "tc1", "stdin": "2\n", "expected_stdout": "2\n", "hidden": False}
+    ])
+    multipart_body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="title"\r\n\r\nDelete Guard Test\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="description"\r\n\r\nCheck role permissions on delete.\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="grading_mode"\r\n\r\ntest_case\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="execution_mode"\r\n\r\nauto_grade\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="test_cases"\r\n\r\n{cases_json}\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="manual_file"; filename="lab_note.txt"\r\n'
+        f"Content-Type: text/plain\r\n\r\nReference manual\r\n"
+        f"--{boundary}--\r\n"
+    ).encode("utf-8")
+
+    sc_create, _, body_create = _asgi_request(
+        app,
+        "POST",
+        "/problems",
+        headers={"content-type": f"multipart/form-data; boundary={boundary}"},
+        body=multipart_body,
+    )
+    assert sc_create == 201
+    prob = json.loads(body_create)
+    prob_id = prob["id"]
+    assert len(list(uploads_dir.iterdir())) == 1
+
+    # 2. Student submits code
+    sub_payload = json.dumps({
+        "student_id": "stu_owner",
+        "problem_id": prob_id,
+        "source_code": "print(input())\n",
+        "language": "python",
+    }).encode("utf-8")
+    sc_sub, _, body_sub = _asgi_request(
+        app,
+        "POST",
+        "/submissions",
+        headers={"content-type": "application/json"},
+        body=sub_payload,
+    )
+    assert sc_sub == 202
+    sub_id = json.loads(body_sub)["submission_id"]
+    worker.process_next()
+    assert (artifacts_dir / f"{sub_id}.json").exists()
+
+    # 3. Student/non-staff cannot list faculty problems or delete problems, test cases, or uploaded assets
+    assert _asgi_request(app, "GET", "/faculty/problems")[0] == 403
+    assert _asgi_request(app, "DELETE", f"/problems/{prob_id}/test-cases/tc1")[0] == 403
+    assert _asgi_request(app, "DELETE", f"/problems/{prob_id}/manual-asset")[0] == 403
+    assert _asgi_request(app, "DELETE", f"/problems/{prob_id}")[0] == 403
+
+    # 4. Another student cannot delete stu_owner's history; owning student can
+    assert _asgi_request(app, "DELETE", f"/submissions/{sub_id}?student_id=other_stu")[0] == 403
+    sc_del_sub, _, body_del_sub = _asgi_request(
+        app, "DELETE", f"/submissions/{sub_id}?student_id=stu_owner"
+    )
+    assert sc_del_sub == 200
+    assert json.loads(body_del_sub)["deleted"] is True
+    assert _asgi_request(app, "GET", f"/submissions/{sub_id}")[0] == 404
+    assert not (artifacts_dir / f"{sub_id}.json").exists()
+
+    # 5. Staff CAN list faculty problems, delete uploaded asset, delete test case (converting to sandbox_review), and delete problem
+    sc_fac, _, fac_body = _asgi_request(app, "GET", "/faculty/problems", headers={"x-role": "staff"})
+    assert sc_fac == 200
+    assert any(p.get("id") == prob_id for p in json.loads(fac_body)["problems"])
+
+    sc_del_asset, _, _ = _asgi_request(
+        app, "DELETE", f"/problems/{prob_id}/manual-asset", headers={"x-role": "staff"}
+    )
+    assert sc_del_asset == 200
+    assert len(list(uploads_dir.iterdir())) == 0
+
+    sc_del_case, _, _ = _asgi_request(
+        app, "DELETE", f"/problems/{prob_id}/test-cases/tc1", headers={"x-role": "staff"}
+    )
+    assert sc_del_case == 200
+    updated_prob = json.loads((problems_dir / f"{prob_id}.json").read_text(encoding="utf-8"))
+    assert updated_prob["test_cases"] == []
+    assert updated_prob["grading_mode"] == "sandbox_review"
+
+    sc_del_prob, _, _ = _asgi_request(
+        app, "DELETE", f"/problems/{prob_id}", headers={"x-role": "staff"}
+    )
+    assert sc_del_prob == 200
+    assert not (problems_dir / f"{prob_id}.json").exists()
+
+
 
 
 

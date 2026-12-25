@@ -386,6 +386,49 @@ def _discover_problems(problems_dir: Path) -> list[ProblemDefinition]:
     return problems
 
 
+def _find_problem_file_and_def(problems_dir: Path, problem_id: str) -> tuple[Path, ProblemDefinition] | None:
+    """Locate the JSON file and parsed ProblemDefinition for problem_id safely."""
+    if not problems_dir.exists() or not SAFE_IDENTIFIER_RE.match(problem_id):
+        return None
+    for json_file in sorted(problems_dir.glob("*.json")):
+        if json_file.is_symlink() or not _is_safe_path_within(problems_dir, json_file):
+            continue
+        try:
+            problem = load_problem(json_file)
+            if problem.id == problem_id:
+                return json_file, problem
+        except Exception:
+            continue
+    return None
+
+
+def _require_staff_role(request: Request) -> None:
+    """Ensure only staff/teachers can delete problems, test cases, or uploaded files."""
+    role = (request.headers.get("x-role") or "").strip().lower()
+    if role != "staff":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only staff/teachers can delete test cases or uploaded problem files.",
+        )
+
+
+def _delete_upload_by_url(uploads_dir: Path, asset_url: str | None) -> bool:
+    """Safely remove an uploaded file referenced by /uploads/<filename>."""
+    if not asset_url or not asset_url.startswith("/uploads/"):
+        return False
+    filename = Path(asset_url.removeprefix("/uploads/")).name
+    if not filename:
+        return False
+    candidate = uploads_dir / filename
+    if not _is_safe_path_within(uploads_dir, candidate, must_exist=True):
+        return False
+    try:
+        candidate.unlink()
+        return True
+    except OSError:
+        return False
+
+
 def _sanitize_problem_for_client(problem: ProblemDefinition) -> dict[str, Any]:
     """Return problem metadata and visible sample test cases without leaking hidden cases."""
     visible_cases = [case.model_dump() for case in problem.test_cases if not case.hidden]
@@ -772,6 +815,88 @@ def create_app(
 
         return _sanitize_problem_for_client(problem)
 
+    @application.get("/faculty/problems")
+    def list_faculty_problems(request: Request, response: Response) -> dict[str, Any]:
+        """List full problem definitions (including hidden test cases) for staff management."""
+        _require_staff_role(request)
+        response.headers["Cache-Control"] = "no-store"
+        return {"problems": [p.model_dump() for p in _discover_problems(problems_dir)]}
+
+    @application.delete("/problems/{problem_id}")
+    def delete_problem(problem_id: str, request: Request) -> dict[str, Any]:
+        """Staff-only: delete a problem JSON file and any uploaded lab-manual attachments."""
+        _require_staff_role(request)
+        if not SAFE_IDENTIFIER_RE.match(problem_id):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid problem_id format.")
+        found = _find_problem_file_and_def(problems_dir, problem_id)
+        if found is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Problem '{problem_id}' not found.")
+        problem_file, problem = found
+        _delete_upload_by_url(uploads_dir, problem.manual_image_url)
+        _delete_upload_by_url(uploads_dir, problem.manual_document_url)
+        problem_file.unlink()
+        return {"deleted": True, "problem_id": problem_id}
+
+    @application.delete("/problems/{problem_id}/test-cases/{case_name}")
+    def delete_problem_test_case(problem_id: str, case_name: str, request: Request) -> dict[str, Any]:
+        """Staff-only: delete a single test case from a problem."""
+        _require_staff_role(request)
+        if not SAFE_IDENTIFIER_RE.match(problem_id) or not case_name.strip():
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid identifier.")
+        found = _find_problem_file_and_def(problems_dir, problem_id)
+        if found is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Problem '{problem_id}' not found.")
+        problem_file, problem = found
+
+        remaining = [tc for tc in problem.test_cases if tc.name != case_name]
+        if len(remaining) == len(problem.test_cases):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Test case '{case_name}' not found.")
+
+        updated_mode: GradingMode = problem.grading_mode
+        updated_exec: ExecutionMode = problem.execution_mode
+        if len(remaining) == 0:
+            updated_mode = "sandbox_review"
+            updated_exec = "sandbox_review"
+
+        updated = problem.model_copy(
+            update={
+                "test_cases": remaining,
+                "grading_mode": updated_mode,
+                "execution_mode": updated_exec,
+            }
+        )
+        problem_file.write_text(updated.model_dump_json(indent=2), encoding="utf-8")
+        return {"deleted": True, "problem_id": problem_id, "case_name": case_name, "problem": updated.model_dump()}
+
+    @application.delete("/problems/{problem_id}/manual-asset")
+    def delete_problem_manual_asset(problem_id: str, request: Request) -> dict[str, Any]:
+        """Staff-only: remove uploaded lab-manual image/document from a problem."""
+        _require_staff_role(request)
+        if not SAFE_IDENTIFIER_RE.match(problem_id):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid problem_id format.")
+        found = _find_problem_file_and_def(problems_dir, problem_id)
+        if found is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Problem '{problem_id}' not found.")
+        problem_file, problem = found
+
+        if not problem.manual_image_url and not problem.manual_document_url:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No uploaded manual file to delete.")
+
+        _delete_upload_by_url(uploads_dir, problem.manual_image_url)
+        _delete_upload_by_url(uploads_dir, problem.manual_document_url)
+
+        updated_desc = problem.description.strip() or f"Solve {problem.title}."
+        updated = problem.model_copy(
+            update={
+                "description": updated_desc,
+                "manual_image_url": None,
+                "manual_document_url": None,
+                "manual_document_name": None,
+            }
+        )
+        problem_file.write_text(updated.model_dump_json(indent=2), encoding="utf-8")
+        return {"deleted": True, "problem_id": problem_id, "problem": updated.model_dump()}
+
     @application.post("/submissions", status_code=status.HTTP_202_ACCEPTED)
     def submit_code(payload: SubmissionCreateRequest) -> dict[str, Any]:
         """Enqueue a student submission for sandboxed grading and diff analysis."""
@@ -974,6 +1099,37 @@ def create_app(
             "max_retries": record.max_retries,
             "queue_position": active_worker.queue_position(record.submission_id),
         }
+
+    @application.delete("/submissions/{submission_id}")
+    def delete_submission_history(
+        submission_id: str,
+        request: Request,
+        student_id: str | None = Query(default=None, max_length=64),
+    ) -> dict[str, Any]:
+        """Allow students to remove their own submission history (or staff to remove any)."""
+        if not SAFE_IDENTIFIER_RE.match(submission_id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid submission_id format.",
+            )
+        record = active_worker.get_result(submission_id)
+        if record is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Submission '{submission_id}' not found.",
+            )
+
+        role = (request.headers.get("x-role") or "").strip().lower()
+        if role != "staff":
+            req_student = (student_id or "").strip()
+            if not req_student or req_student != record.student_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Students can only remove their own submission history.",
+                )
+
+        deleted = active_worker.delete_submission(submission_id)
+        return {"deleted": deleted, "submission_id": submission_id}
 
     @application.get("/faculty/submissions")
     def list_faculty_submissions(
