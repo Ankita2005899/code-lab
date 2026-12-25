@@ -206,6 +206,16 @@
           <button id="compare-manual-btn" type="button" class="btn primary">Compare Side-by-Side</button>
         </div>
       </section>
+
+      <section class="panel" style="--stagger-index: 4;">
+        <div class="panel-header">
+          <h2>Exam Window Telemetry &amp; Audit</h2>
+          <span class="meta-chip">Server Timers</span>
+        </div>
+        <div id="telemetry-sessions-list" class="sample-list">
+          <p class="muted">No active exam sessions recorded yet.</p>
+        </div>
+      </section>
     </div>
   </main>
 
@@ -279,6 +289,7 @@
     const compareASelect = document.getElementById("compare-a-select");
     const compareBSelect = document.getElementById("compare-b-select");
     const compareManualBtn = document.getElementById("compare-manual-btn");
+    const telemetrySessionsList = document.getElementById("telemetry-sessions-list");
 
     const diffModal = document.getElementById("diff-modal");
     const closeModalBtn = document.getElementById("close-modal-btn");
@@ -522,9 +533,12 @@
               : sub.execution_mode === "sandbox_review"
               ? "sandbox_review"
               : "--";
+          const auditMeta = sub.code_sha256
+            ? `<div class="case-meta">sha256:${escapeHtml(sub.code_sha256.slice(0, 10))} &bull; switches: ${Number(sub.tab_switch_count || 0)}</div>`
+            : "";
           return `
             <tr>
-              <td class="case-name">${escapeHtml(sub.submission_id)}</td>
+              <td class="case-name">${escapeHtml(sub.submission_id)}${auditMeta}</td>
               <td>${escapeHtml(sub.student_id)}</td>
               <td class="case-meta">${escapeHtml(sub.problem_id)}</td>
               <td><span class="status-pill ${escapeHtml(statusClass)}">${escapeHtml(statusLabel)}</span></td>
@@ -716,11 +730,67 @@
       diffModal.classList.remove("open");
     }
 
+    function renderTelemetrySessions(sessions) {
+      if (!sessions || sessions.length === 0) {
+        telemetrySessionsList.innerHTML = '<p class="muted">No active exam sessions recorded yet.</p>';
+        return;
+      }
+      telemetrySessionsList.innerHTML = sessions
+        .map((sess, idx) => {
+          const mins = String(Math.floor((sess.remaining_seconds || 0) / 60)).padStart(2, "0");
+          const secs = String((sess.remaining_seconds || 0) % 60).padStart(2, "0");
+          const pillCls =
+            sess.status === "active" ? "passed" : sess.status === "locked" ? "review" : "failed";
+          const nextLock = !sess.locked;
+          return `
+            <article class="case-card ${sess.tab_switch_count > 0 ? "review-card" : ""}" style="--stagger-index: ${idx};">
+              <div class="case-header">
+                <span class="case-name">${escapeHtml(sess.student_id)} &bull; ${escapeHtml(sess.problem_id)}</span>
+                <span class="status-pill ${pillCls}">${escapeHtml(sess.status)}</span>
+              </div>
+              <div class="case-meta">
+                Timer: ${mins}:${secs} &bull; Tab switches: ${Number(sess.tab_switch_count || 0)} &bull; Submissions: ${Number(sess.submission_count || 0)}
+              </div>
+              <div class="actions">
+                <button
+                  type="button"
+                  class="btn secondary toggle-session-lock-btn"
+                  data-session-id="${escapeHtml(sess.session_id)}"
+                  data-next-locked="${nextLock}"
+                >
+                  ${sess.locked ? "Unlock Session" : "Lock Session"}
+                </button>
+              </div>
+            </article>
+          `;
+        })
+        .join("");
+
+      document.querySelectorAll(".toggle-session-lock-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const sid = btn.getAttribute("data-session-id");
+          const nextLocked = btn.getAttribute("data-next-locked") === "true";
+          await fetch(`/exam/sessions/${encodeURIComponent(sid)}/lock`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              locked: nextLocked,
+              reason: nextLocked ? "Locked by faculty console." : "Unlocked by faculty console.",
+            }),
+          });
+          fetchFacultyData();
+        });
+      });
+    }
+
     async function fetchFacultyData() {
       try {
-        const res = await fetch("/faculty/submissions?limit=50&top_pairs=15");
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
+        const [subRes, telRes] = await Promise.all([
+          fetch("/faculty/submissions?limit=50&top_pairs=15"),
+          fetch("/faculty/telemetry?limit=30"),
+        ]);
+        if (!subRes.ok) throw new Error(`HTTP ${subRes.status}`);
+        const data = await subRes.json();
         allSubmissions = data.submissions || [];
         allPairs = data.top_similarity_pairs || [];
         if (data.review_note) {
@@ -729,6 +799,11 @@
         renderSubmissionsTable();
         populateCompareDropdowns();
         renderSimilarityPairs();
+
+        if (telRes.ok) {
+          const telData = await telRes.json();
+          renderTelemetrySessions(telData.sessions || []);
+        }
       } catch (err) {
         submissionsTbody.innerHTML = `<tr><td colspan="6" class="muted">Unable to load faculty feed (${escapeHtml(err.message)}).</td></tr>`;
       }

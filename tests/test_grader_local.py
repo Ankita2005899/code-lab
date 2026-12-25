@@ -751,5 +751,144 @@ def test_exact_normalized_diff_hidden_isolation_and_doc_rubric(tmp_path: Path) -
     assert polled["rubric"] == ["Correct recursion (5 pts)", "Base case handled (5 pts)"]
 
 
+def test_server_exam_timer_telemetry_and_auditability(tmp_path: Path) -> None:
+    """Verify server-side exam timers, tab-switch telemetry, lock/expiry enforcement, and SHA-256 audit."""
+    pytest.importorskip("fastapi")
+    import time as time_mod
+    from backend.app import create_app
+    from backend.exam_telemetry import ExamTelemetryStore, compute_code_sha256
+
+    class StubRunner:
+        def run(self, source_code: str, stdin_data: str = "") -> SandboxResult:
+            a, b = map(int, stdin_data.split())
+            return SandboxResult(status="ok", stdout=f"{a + b}\n", stderr="", duration_ms=1.0)
+
+    problems_dir = Path(__file__).resolve().parent
+    worker = QueueWorker(runner=StubRunner(), problems_dir=problems_dir, force_memory=True)
+    telemetry = ExamTelemetryStore(force_memory=True)
+    app = create_app(
+        worker=worker,
+        problems_dir=problems_dir,
+        uploads_dir=tmp_path / "uploads",
+        telemetry_store=telemetry,
+        start_worker=False,
+    )
+
+    # 1. Start server-side exam session
+    sc_start, _, start_body = _asgi_request(
+        app,
+        "POST",
+        "/exam/sessions",
+        headers={"content-type": "application/json"},
+        body=json.dumps({"student_id": "eve", "problem_id": "sum-two-numbers", "duration_seconds": 600}).encode("utf-8"),
+    )
+    assert sc_start == 200
+    sess = json.loads(start_body)
+    session_id = sess["session_id"]
+    assert sess["status"] == "active"
+    assert 590 <= sess["remaining_seconds"] <= 600
+
+    # 2. Record tab-switch telemetry events
+    sc_tel, _, tel_body = _asgi_request(
+        app,
+        "POST",
+        "/exam/telemetry",
+        headers={"content-type": "application/json"},
+        body=json.dumps({"session_id": session_id, "event_type": "tab_hidden", "detail": "switched tab"}).encode("utf-8"),
+    )
+    assert sc_tel == 202
+    assert json.loads(tel_body)["tab_switch_count"] == 1
+
+    # 3. Submit while active -> accepted with SHA-256 audit digest and tab_switch_count
+    source = "a, b = map(int, input().split())\nprint(a + b)\n"
+    sc_sub, _, sub_body = _asgi_request(
+        app,
+        "POST",
+        "/submissions",
+        headers={"content-type": "application/json"},
+        body=json.dumps(
+            {
+                "problem_id": "sum-two-numbers",
+                "student_id": "eve",
+                "source_code": source,
+                "exam_session_id": session_id,
+            }
+        ).encode("utf-8"),
+    )
+    assert sc_sub == 202
+    sub_json = json.loads(sub_body)
+    assert sub_json["exam_session_id"] == session_id
+    assert sub_json["tab_switch_count"] == 1
+    assert sub_json["code_sha256"] == compute_code_sha256(source)
+
+    # 4. Proctor lock blocks subsequent submissions with 403, unlock restores access
+    sc_lock, _, lock_body = _asgi_request(
+        app,
+        "POST",
+        f"/exam/sessions/{session_id}/lock",
+        headers={"content-type": "application/json"},
+        body=json.dumps({"locked": True, "reason": "Proctor pause"}).encode("utf-8"),
+    )
+    assert sc_lock == 200 and json.loads(lock_body)["status"] == "locked"
+
+    sc_blocked, _, blocked_body = _asgi_request(
+        app,
+        "POST",
+        "/submissions",
+        headers={"content-type": "application/json"},
+        body=json.dumps(
+            {
+                "problem_id": "sum-two-numbers",
+                "student_id": "eve",
+                "source_code": source,
+                "exam_session_id": session_id,
+            }
+        ).encode("utf-8"),
+    )
+    assert sc_blocked == 403
+    assert "Proctor pause" in json.loads(blocked_body)["detail"]
+
+    _asgi_request(
+        app,
+        "POST",
+        f"/exam/sessions/{session_id}/lock",
+        headers={"content-type": "application/json"},
+        body=json.dumps({"locked": False, "reason": "Resumed"}).encode("utf-8"),
+    )
+
+    # 5. Server timer expiration blocks submissions with 403
+    stored_sess = telemetry.get_session(session_id)
+    assert stored_sess is not None
+    stored_sess.expires_at = time_mod.time() - 5.0
+    telemetry._save_session(stored_sess)
+
+    sc_expired, _, expired_body = _asgi_request(
+        app,
+        "POST",
+        "/submissions",
+        headers={"content-type": "application/json"},
+        body=json.dumps(
+            {
+                "problem_id": "sum-two-numbers",
+                "student_id": "eve",
+                "source_code": source,
+                "exam_session_id": session_id,
+            }
+        ).encode("utf-8"),
+    )
+    assert sc_expired == 403
+    assert "expired" in json.loads(expired_body)["detail"].lower()
+
+    # 6. Faculty telemetry feed surfaces session, tab switches, and blocked audit events
+    sc_fac_tel, _, fac_tel_body = _asgi_request(app, "GET", "/faculty/telemetry")
+    assert sc_fac_tel == 200
+    fac_sessions = json.loads(fac_tel_body)["sessions"]
+    assert len(fac_sessions) == 1
+    assert fac_sessions[0]["status"] == "expired"
+    assert fac_sessions[0]["tab_switch_count"] == 1
+    assert fac_sessions[0]["submission_count"] == 1
+
+
+
 
 

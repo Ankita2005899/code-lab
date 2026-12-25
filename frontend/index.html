@@ -177,14 +177,16 @@
     let activeProblem = null;
     let pollTimer = null;
 
-    // Exam timer, lock/unlock, and tab-focus audit state
+    // Server-authoritative exam timer, lock/unlock, and tab-focus telemetry state
     const DEFAULT_EXAM_SECONDS = 30 * 60;
     let remainingSeconds = DEFAULT_EXAM_SECONDS;
     let examTimerInterval = null;
+    let serverSyncInterval = null;
+    let activeExamSessionId = null;
     let isLocked = false;
     let focusBlurCount = 0;
     let lastAuditTimestamp = 0;
-    const auditEntries = ["[Audit] Session active — editor focused."];
+    const auditEntries = ["[Audit] Session active — syncing server timer..."];
 
     function escapeHtml(text) {
       return String(text ?? "")
@@ -205,7 +207,7 @@
     }
 
     function updateTimerDisplay() {
-      examTimerChip.textContent = `Exam Timer: ${formatDuration(remainingSeconds)}`;
+      examTimerChip.textContent = `Server Timer: ${formatDuration(remainingSeconds)}`;
     }
 
     function setLockedState(locked, reason = "") {
@@ -229,44 +231,90 @@
       focusAuditLog.scrollTop = focusAuditLog.scrollHeight;
     }
 
-    function recordFocusLoss(sourceLabel) {
-      const now = Date.now();
-      if (now - lastAuditTimestamp < 400) return;
-      lastAuditTimestamp = now;
-      focusBlurCount += 1;
+    function applyServerSession(session) {
+      if (!session) return;
+      activeExamSessionId = session.session_id;
+      remainingSeconds = Number(session.remaining_seconds ?? DEFAULT_EXAM_SECONDS);
+      focusBlurCount = Number(session.tab_switch_count ?? focusBlurCount);
       focusCountReadout.textContent = String(focusBlurCount);
-      appendAuditEvent(`Tab/window focus lost (${sourceLabel}) — total switches: ${focusBlurCount}`);
+      updateTimerDisplay();
+
+      if (session.status === "locked") {
+        setLockedState(true);
+      } else if (session.status === "expired") {
+        if (examTimerInterval) {
+          clearInterval(examTimerInterval);
+          examTimerInterval = null;
+        }
+        timerToggleBtn.textContent = "Restart Timer";
+        setLockedState(true);
+      } else {
+        setLockedState(false);
+      }
     }
 
-    document.addEventListener("visibilitychange", () => {
-      if (document.hidden) {
-        recordFocusLoss("visibility hidden");
-      } else {
-        appendAuditEvent("Tab returned to foreground.");
+    async function initServerExamSession(resetIfExpired = false) {
+      if (!activeProblem) return;
+      try {
+        const res = await fetch("/exam/sessions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            student_id: studentIdInput.value.trim() || "anonymous",
+            problem_id: activeProblem.id,
+            duration_seconds: DEFAULT_EXAM_SECONDS,
+            reset_if_expired: resetIfExpired,
+          }),
+        });
+        if (!res.ok) return;
+        const session = await res.json();
+        applyServerSession(session);
+        appendAuditEvent(`Server exam session active (${session.session_id}).`);
+        startLocalCountdown();
+      } catch (_err) {
+        // Offline UI still works cleanly if server sync is temporarily unavailable
       }
-    });
+    }
 
-    window.addEventListener("blur", () => {
-      recordFocusLoss("window blur");
-    });
+    async function syncServerExamSession() {
+      if (!activeExamSessionId) return;
+      try {
+        const res = await fetch(`/exam/sessions/${encodeURIComponent(activeExamSessionId)}`);
+        if (!res.ok) return;
+        const session = await res.json();
+        applyServerSession(session);
+      } catch (_err) {
+        // Ignore transient network hiccup during polling
+      }
+    }
 
-    timerToggleBtn.addEventListener("click", () => {
+    async function sendTelemetryEvent(eventType, detail) {
+      if (!activeExamSessionId) return;
+      try {
+        const res = await fetch("/exam/telemetry", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            session_id: activeExamSessionId,
+            event_type: eventType,
+            detail,
+          }),
+        });
+        if (res.ok) {
+          const updated = await res.json();
+          focusBlurCount = Number(updated.tab_switch_count ?? focusBlurCount);
+          focusCountReadout.textContent = String(focusBlurCount);
+        }
+      } catch (_err) {
+        // Keep local audit entry even if telemetry request drops
+      }
+    }
+
+    function startLocalCountdown() {
       if (examTimerInterval) {
         clearInterval(examTimerInterval);
-        examTimerInterval = null;
-        timerToggleBtn.textContent = "Resume Timer";
-        appendAuditEvent(`Exam timer paused at ${formatDuration(remainingSeconds)}.`);
-        return;
       }
-
-      if (remainingSeconds <= 0) {
-        remainingSeconds = DEFAULT_EXAM_SECONDS;
-        updateTimerDisplay();
-        setLockedState(false, "Exam timer reset to 30:00 — editor unlocked.");
-      }
-
       timerToggleBtn.textContent = "Pause Timer";
-      appendAuditEvent("Exam timer started.");
       examTimerInterval = setInterval(() => {
         if (remainingSeconds > 0) {
           remainingSeconds -= 1;
@@ -277,19 +325,78 @@
           examTimerInterval = null;
           timerToggleBtn.textContent = "Restart Timer";
           setLockedState(true, "Exam timer expired (00:00) — editor automatically locked.");
+          sendTelemetryEvent("timer_expired", "Countdown reached 00:00");
         }
       }, 1000);
+
+      if (!serverSyncInterval) {
+        serverSyncInterval = setInterval(syncServerExamSession, 10000);
+      }
+    }
+
+    function recordFocusLoss(eventType, sourceLabel) {
+      const now = Date.now();
+      if (now - lastAuditTimestamp < 400) return;
+      lastAuditTimestamp = now;
+      focusBlurCount += 1;
+      focusCountReadout.textContent = String(focusBlurCount);
+      const detail = `Tab/window focus lost (${sourceLabel}) — total switches: ${focusBlurCount}`;
+      appendAuditEvent(detail);
+      sendTelemetryEvent(eventType, detail);
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        recordFocusLoss("tab_hidden", "visibility hidden");
+      } else {
+        appendAuditEvent("Tab returned to foreground.");
+        sendTelemetryEvent("tab_visible", "Tab returned to foreground");
+      }
     });
 
-    lockToggleBtn.addEventListener("click", () => {
-      setLockedState(!isLocked, !isLocked ? "Editor locked by student/proctor." : "Editor unlocked.");
+    window.addEventListener("blur", () => {
+      recordFocusLoss("window_blur", "window blur");
+    });
+
+    timerToggleBtn.addEventListener("click", () => {
+      if (examTimerInterval) {
+        clearInterval(examTimerInterval);
+        examTimerInterval = null;
+        timerToggleBtn.textContent = "Resume Timer";
+        appendAuditEvent(`Local countdown paused at ${formatDuration(remainingSeconds)} (server clock continues).`);
+        return;
+      }
+
+      if (remainingSeconds <= 0) {
+        initServerExamSession(true);
+        return;
+      }
+
+      startLocalCountdown();
+      appendAuditEvent("Exam timer synced with server.");
+    });
+
+    lockToggleBtn.addEventListener("click", async () => {
+      const nextLocked = !isLocked;
+      const reason = nextLocked ? "Editor locked by student/proctor." : "Editor unlocked.";
+      setLockedState(nextLocked, reason);
+      if (activeExamSessionId) {
+        try {
+          const res = await fetch(`/exam/sessions/${encodeURIComponent(activeExamSessionId)}/lock`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ locked: nextLocked, reason }),
+          });
+          if (res.ok) applyServerSession(await res.json());
+        } catch (_err) {
+          // Local lock still active
+        }
+      }
     });
 
     clearAuditBtn.addEventListener("click", () => {
-      focusBlurCount = 0;
-      focusCountReadout.textContent = "0";
       auditEntries.length = 0;
-      auditEntries.push("[Audit] Log cleared — editor active.");
+      auditEntries.push(`[Audit] Local view cleared (server switches recorded: ${focusBlurCount}).`);
       focusAuditLog.textContent = auditEntries[0];
     });
 
@@ -398,6 +505,8 @@
         sampleCasesEl.style.display = "none";
         sampleCasesEl.innerHTML = "";
       }
+
+      initServerExamSession(false);
     }
 
     async function loadProblems() {
@@ -633,11 +742,18 @@
             problem_id: activeProblem.id,
             student_id: studentIdInput.value.trim() || "anonymous",
             source_code: sourceCode,
+            exam_session_id: activeExamSessionId,
           }),
         });
         const data = await res.json();
         if (!res.ok) {
+          if (res.status === 403) {
+            setLockedState(true, `Server enforced lock/expiry: ${data.detail || "Submission blocked"}`);
+          }
           throw new Error(data.detail || `HTTP ${res.status}`);
+        }
+        if (data.code_sha256) {
+          appendAuditEvent(`Submitted ${data.submission_id} (sha256:${data.code_sha256.slice(0, 12)})`);
         }
         setStatus(data.status || "queued", data.status || "queued");
         pollTimer = setInterval(() => pollSubmission(data.submission_id), 400);
@@ -661,6 +777,7 @@
       }
     });
 
+    studentIdInput.addEventListener("change", () => initServerExamSession(false));
     problemSelect.addEventListener("change", (e) => selectProblem(e.target.value));
     resetBtn.addEventListener("click", () => {
       if (activeProblem && !isLocked) codeEditor.value = activeProblem.starter_code || "";

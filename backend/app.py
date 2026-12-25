@@ -19,6 +19,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from backend.diff_checker import FACULTY_REVIEW_NOTE, compare_submissions
+from backend.exam_telemetry import (
+    DEFAULT_EXAM_DURATION_SECONDS,
+    ExamTelemetryStore,
+    TelemetryEventType,
+    compute_code_sha256,
+)
 from backend.grader import ExecutionMode, GradingMode, MatchMode, ProblemDefinition, TestCase, load_problem
 from backend.queue_worker import QueueWorker, SubmissionJob, SubmissionRecord
 from backend.sandbox_runner import MAX_SOURCE_BYTES
@@ -267,6 +273,7 @@ class SubmissionCreateRequest(BaseModel):
     reference_code: str | None = Field(default=None, max_length=MAX_SOURCE_BYTES)
     priority: int = Field(default=0, ge=0, le=10)
     max_retries: int = Field(default=2, ge=0, le=5)
+    exam_session_id: str | None = Field(default=None, max_length=64)
 
     @field_validator("problem_id", "student_id")
     @classmethod
@@ -291,6 +298,46 @@ class SubmissionCreateRequest(BaseModel):
         if value is not None and len(value.encode("utf-8")) > MAX_SOURCE_BYTES:
             raise ValueError(f"reference_code exceeds {MAX_SOURCE_BYTES} byte limit.")
         return value
+
+
+class ExamSessionStartRequest(BaseModel):
+    """Request payload for starting or fetching a server-side exam timer session."""
+
+    student_id: str = Field(default="anonymous", min_length=1, max_length=64)
+    problem_id: str = Field(..., min_length=1, max_length=64)
+    duration_seconds: int = Field(default=DEFAULT_EXAM_DURATION_SECONDS, ge=30, le=14_400)
+    reset_if_expired: bool = False
+
+    @field_validator("student_id", "problem_id")
+    @classmethod
+    def validate_session_identifiers(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not SAFE_IDENTIFIER_RE.match(cleaned):
+            raise ValueError("Identifier must match ^[A-Za-z0-9_-]{1,64}$.")
+        return cleaned
+
+
+class TelemetryEventRequest(BaseModel):
+    """Request payload for recording exam window telemetry (e.g. tab switches)."""
+
+    session_id: str = Field(..., min_length=1, max_length=64)
+    event_type: TelemetryEventType
+    detail: str = Field(default="", max_length=240)
+
+    @field_validator("session_id")
+    @classmethod
+    def validate_session_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not SAFE_IDENTIFIER_RE.match(cleaned):
+            raise ValueError("Invalid session_id format.")
+        return cleaned
+
+
+class ExamLockRequest(BaseModel):
+    """Request payload for proctor/server lock/unlock of an exam session."""
+
+    locked: bool
+    reason: str = Field(default="", max_length=240)
 
 
 class ProblemCreateRequest(BaseModel):
@@ -397,10 +444,15 @@ def create_app(
     problems_dir: Path = PROBLEMS_DIR,
     frontend_dir: Path = FRONTEND_DIR,
     uploads_dir: Path = UPLOADS_DIR,
+    telemetry_store: ExamTelemetryStore | None = None,
     start_worker: bool = True,
 ) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     active_worker = worker or QueueWorker(problems_dir=problems_dir)
+    active_telemetry = telemetry_store or ExamTelemetryStore(
+        redis_url=active_worker.redis_url,
+        force_memory=(active_worker.backend_mode == "memory"),
+    )
     uploads_dir.mkdir(parents=True, exist_ok=True)
 
     @asynccontextmanager
@@ -420,12 +472,99 @@ def create_app(
         lifespan=lifespan,
     )
     application.state.worker = active_worker
+    application.state.telemetry = active_telemetry
 
     @application.get("/health")
     def health_check(response: Response) -> dict[str, Any]:
         """Return service, Redis/fallback status, queue depth, and worker health."""
         response.headers["Cache-Control"] = "no-store"
-        return active_worker.health_summary()
+        summary = active_worker.health_summary()
+        summary["active_exam_sessions"] = sum(
+            1 for s in active_telemetry.list_sessions(limit=200) if s.current_status() == "active"
+        )
+        return summary
+
+    @application.post("/exam/sessions", status_code=status.HTTP_200_OK)
+    def start_or_get_exam_session(
+        payload: ExamSessionStartRequest,
+        response: Response,
+    ) -> dict[str, Any]:
+        """Start or retrieve a server-authoritative exam session timer."""
+        response.headers["Cache-Control"] = "no-store"
+        known_problems = {p.id: p for p in _discover_problems(problems_dir)}
+        if payload.problem_id not in known_problems:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Problem '{payload.problem_id}' not found.",
+            )
+        session = active_telemetry.start_or_get_session(
+            student_id=payload.student_id,
+            problem_id=payload.problem_id,
+            duration_seconds=payload.duration_seconds,
+            reset_if_expired=payload.reset_if_expired,
+        )
+        return session.to_public_dict()
+
+    @application.get("/exam/sessions/{session_id}")
+    def get_exam_session(session_id: str, response: Response) -> dict[str, Any]:
+        """Fetch live server-authoritative timer and telemetry for an exam session."""
+        response.headers["Cache-Control"] = "no-store"
+        if not SAFE_IDENTIFIER_RE.match(session_id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid session_id format.",
+            )
+        session = active_telemetry.get_session(session_id)
+        if session is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Exam session '{session_id}' not found.",
+            )
+        return session.to_public_dict()
+
+    @application.post("/exam/sessions/{session_id}/lock")
+    def lock_exam_session(session_id: str, payload: ExamLockRequest) -> dict[str, Any]:
+        """Lock or unlock a student's exam session from server/proctor controls."""
+        if not SAFE_IDENTIFIER_RE.match(session_id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid session_id format.",
+            )
+        session = active_telemetry.set_lock(session_id, locked=payload.locked, reason=payload.reason)
+        if session is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Exam session '{session_id}' not found.",
+            )
+        return session.to_public_dict()
+
+    @application.post("/exam/telemetry", status_code=status.HTTP_202_ACCEPTED)
+    def record_exam_telemetry(payload: TelemetryEventRequest) -> dict[str, Any]:
+        """Record an exam window telemetry event (tab switch, blur, timer expiration)."""
+        session = active_telemetry.record_event(
+            session_id=payload.session_id,
+            event_type=payload.event_type,
+            detail=payload.detail,
+        )
+        if session is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Exam session '{payload.session_id}' not found.",
+            )
+        return session.to_public_dict()
+
+    @application.get("/faculty/telemetry")
+    def list_faculty_telemetry(
+        response: Response,
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        """Return exam session timers, tab-switch counts, and audit logs for faculty."""
+        response.headers["Cache-Control"] = "no-store"
+        sessions = [s.to_public_dict() for s in active_telemetry.list_sessions(limit=limit)]
+        return {
+            "sessions": sessions,
+            "total_sessions": len(sessions),
+        }
 
     @application.get("/problems")
     def list_problems() -> dict[str, list[dict[str, Any]]]:
@@ -611,6 +750,18 @@ def create_app(
                 detail=f"Problem '{payload.problem_id}' not found.",
             )
 
+        allowed, block_reason, exam_session = active_telemetry.validate_submission_allowed(
+            student_id=payload.student_id,
+            problem_id=problem.id,
+            session_id=payload.exam_session_id,
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=block_reason or "Submission blocked by server exam policy.",
+            )
+
+        code_digest = compute_code_sha256(payload.source_code)
         job = SubmissionJob(
             student_id=payload.student_id,
             problem_id=problem.id,
@@ -625,9 +776,19 @@ def create_app(
             memory_limit_mb=problem.memory_limit_mb,
             priority=payload.priority,
             max_retries=payload.max_retries,
+            exam_session_id=exam_session.session_id if exam_session else payload.exam_session_id,
+            tab_switch_count=exam_session.tab_switch_count if exam_session else 0,
+            code_sha256=code_digest,
             test_cases=problem.test_cases,
         )
         record = active_worker.enqueue(job)
+        if exam_session is not None:
+            active_telemetry.attach_submission(
+                exam_session.session_id,
+                record.submission_id,
+                code_digest,
+            )
+
         return {
             "submission_id": record.submission_id,
             "student_id": record.student_id,
@@ -636,6 +797,9 @@ def create_app(
             "grading_mode": record.grading_mode,
             "execution_mode": record.execution_mode,
             "needs_faculty_review": record.needs_faculty_review,
+            "exam_session_id": record.exam_session_id,
+            "tab_switch_count": record.tab_switch_count,
+            "code_sha256": record.code_sha256,
             "priority": record.priority,
             "attempt": record.attempt,
             "max_retries": record.max_retries,
@@ -675,6 +839,9 @@ def create_app(
             "grading_mode": record.grading_mode,
             "execution_mode": record.execution_mode,
             "needs_faculty_review": record.needs_faculty_review,
+            "exam_session_id": record.exam_session_id,
+            "tab_switch_count": record.tab_switch_count,
+            "code_sha256": record.code_sha256,
             "priority": record.priority,
             "attempt": record.attempt,
             "max_retries": record.max_retries,
@@ -742,6 +909,9 @@ def create_app(
                 "grading_mode": rec.grading_mode,
                 "execution_mode": rec.execution_mode,
                 "needs_faculty_review": rec.needs_faculty_review,
+                "exam_session_id": rec.exam_session_id,
+                "tab_switch_count": rec.tab_switch_count,
+                "code_sha256": rec.code_sha256,
                 "priority": rec.priority,
                 "attempt": rec.attempt,
                 "max_retries": rec.max_retries,

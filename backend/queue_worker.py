@@ -22,6 +22,7 @@ from backend.diff_checker import (
     compare_submissions,
     compute_diff,
 )
+from backend.exam_telemetry import compute_code_sha256
 from backend.grader import (
     ExecutionMode,
     GradeReport,
@@ -64,6 +65,9 @@ class SubmissionJob(BaseModel):
     attempt: int = Field(default=1, ge=1)
     max_retries: int = Field(default=DEFAULT_MAX_RETRIES, ge=0, le=5)
     enqueued_seq: int = Field(default=0, ge=0)
+    exam_session_id: str | None = None
+    tab_switch_count: int = 0
+    code_sha256: str = ""
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -80,6 +84,9 @@ class SubmissionRecord(BaseModel):
     priority: int = 0
     attempt: int = 1
     max_retries: int = DEFAULT_MAX_RETRIES
+    exam_session_id: str | None = None
+    tab_switch_count: int = 0
+    code_sha256: str = ""
     source_code: str = ""
     grade: GradeReport | None = None
     diff: SubmissionDiffReport | None = None
@@ -261,7 +268,8 @@ class QueueWorker:
     def enqueue(self, job: SubmissionJob) -> SubmissionRecord:
         """Persist initial queued record and push job onto Redis or memory queue."""
         seq = self._next_sequence()
-        queued_job = job.model_copy(update={"enqueued_seq": seq})
+        digest = job.code_sha256 or compute_code_sha256(job.source_code)
+        queued_job = job.model_copy(update={"enqueued_seq": seq, "code_sha256": digest})
         is_review = (
             queued_job.grading_mode == "sandbox_review"
             or queued_job.execution_mode == "sandbox_review"
@@ -278,6 +286,9 @@ class QueueWorker:
             priority=queued_job.priority,
             attempt=queued_job.attempt,
             max_retries=queued_job.max_retries,
+            exam_session_id=queued_job.exam_session_id,
+            tab_switch_count=queued_job.tab_switch_count,
+            code_sha256=digest,
             source_code=queued_job.source_code,
             created_at=now,
             updated_at=now,
@@ -500,6 +511,8 @@ class QueueWorker:
             job.grading_mode == "sandbox_review" or job.execution_mode == "sandbox_review"
         )
 
+        digest = job.code_sha256 or compute_code_sha256(job.source_code)
+
         running_record = SubmissionRecord(
             submission_id=job.submission_id,
             student_id=job.student_id,
@@ -511,6 +524,9 @@ class QueueWorker:
             priority=job.priority,
             attempt=job.attempt,
             max_retries=job.max_retries,
+            exam_session_id=job.exam_session_id,
+            tab_switch_count=job.tab_switch_count,
+            code_sha256=digest,
             source_code=job.source_code,
             retry_history=retry_history,
             created_at=created_at,
@@ -562,6 +578,9 @@ class QueueWorker:
                 priority=job.priority,
                 attempt=job.attempt,
                 max_retries=job.max_retries,
+                exam_session_id=job.exam_session_id,
+                tab_switch_count=job.tab_switch_count,
+                code_sha256=digest,
                 source_code=job.source_code,
                 grade=grade_report,
                 diff=diff_report,
@@ -585,6 +604,9 @@ class QueueWorker:
                 priority=job.priority,
                 attempt=job.attempt,
                 max_retries=job.max_retries,
+                exam_session_id=job.exam_session_id,
+                tab_switch_count=job.tab_switch_count,
+                code_sha256=digest,
                 source_code=job.source_code,
                 error_code=error_code,
                 error=str(exc),
@@ -614,6 +636,9 @@ class QueueWorker:
                     priority=job.priority,
                     attempt=next_job.attempt,
                     max_retries=job.max_retries,
+                    exam_session_id=job.exam_session_id,
+                    tab_switch_count=job.tab_switch_count,
+                    code_sha256=digest,
                     source_code=job.source_code,
                     error_code="RETRY_SCHEDULED",
                     error=attempt_note,
@@ -636,6 +661,9 @@ class QueueWorker:
                 priority=job.priority,
                 attempt=job.attempt,
                 max_retries=job.max_retries,
+                exam_session_id=job.exam_session_id,
+                tab_switch_count=job.tab_switch_count,
+                code_sha256=digest,
                 source_code=job.source_code,
                 error_code="MAX_RETRIES_EXCEEDED",
                 error=f"{exc} (after {job.attempt} attempt(s))",
