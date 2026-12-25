@@ -23,6 +23,7 @@ from backend.diff_checker import (
     compute_diff,
 )
 from backend.exam_telemetry import compute_code_sha256
+from backend.persistence import SQLiteStore
 from backend.grader import (
     ExecutionMode,
     GradeReport,
@@ -110,12 +111,14 @@ class QueueWorker:
         runner: SandboxRunner | None = None,
         problems_dir: Path = DEFAULT_PROBLEMS_DIR,
         force_memory: bool = False,
+        storage: SQLiteStore | None = None,
     ) -> None:
         self.redis_url = redis_url
         self.queue_name = queue_name
         self.result_prefix = result_prefix
         self.problems_dir = Path(problems_dir)
         self.grader = Grader(runner=runner)
+        self._storage = storage
 
         self._lock = threading.Lock()
         self._seq_counter = 0
@@ -199,6 +202,9 @@ class QueueWorker:
     def _save_record(self, record: SubmissionRecord) -> None:
         record.updated_at = time.time()
         payload = record.model_dump_json()
+        if self._storage is not None:
+            self._storage.save_submission_record(record.submission_id, record.created_at, payload)
+
         if self._redis_client is not None:
             try:
                 self._redis_client.set(self._result_key(record.submission_id), payload)
@@ -213,6 +219,9 @@ class QueueWorker:
 
     def _save_job_snapshot(self, job: SubmissionJob) -> None:
         payload = job.model_dump_json()
+        if self._storage is not None:
+            self._storage.save_submission_job(job.submission_id, time.time(), payload)
+
         if self._redis_client is not None:
             try:
                 self._redis_client.set(self._job_key(job.submission_id), payload)
@@ -227,13 +236,21 @@ class QueueWorker:
         if self._redis_client is not None:
             try:
                 raw = self._redis_client.get(self._job_key(submission_id))
-                return SubmissionJob.model_validate_json(raw) if raw else None
+                if raw:
+                    return SubmissionJob.model_validate_json(raw)
             except Exception as exc:
                 self._switch_to_memory(exc)
 
         with self._lock:
             raw = self._memory_jobs.get(submission_id)
-        return SubmissionJob.model_validate_json(raw) if raw else None
+        if raw:
+            return SubmissionJob.model_validate_json(raw)
+
+        if self._storage is not None:
+            stored = self._storage.get_submission_job(submission_id)
+            if stored:
+                return SubmissionJob.model_validate_json(stored)
+        return None
 
     def _register_submission_id(self, submission_id: str) -> None:
         if self._redis_client is not None:
@@ -385,16 +402,29 @@ class QueueWorker:
         if self._redis_client is not None:
             try:
                 raw = self._redis_client.get(self._result_key(submission_id))
-                return SubmissionRecord.model_validate_json(raw) if raw else None
+                if raw:
+                    return SubmissionRecord.model_validate_json(raw)
             except Exception as exc:
                 self._switch_to_memory(exc)
 
         with self._lock:
             raw = self._memory_results.get(submission_id)
-        return SubmissionRecord.model_validate_json(raw) if raw else None
+        if raw:
+            return SubmissionRecord.model_validate_json(raw)
+
+        if self._storage is not None:
+            stored = self._storage.get_submission_record(submission_id)
+            if stored:
+                return SubmissionRecord.model_validate_json(stored)
+        return None
 
     def list_results(self, limit: int = 50) -> list[SubmissionRecord]:
         """Return recent submission records ordered newest first."""
+        if self._storage is not None:
+            rows = self._storage.list_submission_records(limit=limit)
+            if rows:
+                return [SubmissionRecord.model_validate_json(raw) for raw in rows]
+
         ids: list[str] = []
         if self._redis_client is not None:
             try:
@@ -418,6 +448,7 @@ class QueueWorker:
         return {
             "status": "ok",
             "queue_backend": self.backend_mode,
+            "durable_storage": str(self._storage.db_path) if self._storage is not None else "none",
             "redis_connected": self._redis_client is not None,
             "fallback_active": self._redis_client is None,
             "fallback_reason": self._fallback_reason,

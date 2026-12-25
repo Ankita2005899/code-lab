@@ -151,6 +151,8 @@
             Auto-refresh
           </label>
           <button id="refresh-btn" type="button" class="btn secondary">Refresh</button>
+          <a href="/faculty/gradebook?format=csv" class="btn secondary" download="codelab-gradebook.csv">Export CSV</a>
+          <a href="/faculty/gradebook?format=json" class="btn secondary" download="codelab-gradebook.json">Export JSON</a>
         </div>
       </div>
 
@@ -185,7 +187,14 @@
       <section class="panel" style="--stagger-index: 2;">
         <div class="panel-header">
           <h2>Top Similarity Pairs</h2>
-          <span class="meta-chip">AST / Token Review</span>
+          <div class="control-group">
+            <label for="similarity-threshold-input" class="muted">Threshold: <span id="similarity-threshold-label" class="readout-value">85%</span></label>
+            <input id="similarity-threshold-input" type="range" min="50" max="100" step="5" value="85" aria-label="Similarity flag threshold" />
+            <label class="muted" style="display: inline-flex; align-items: center; gap: 0.3rem;">
+              <input id="flagged-only-checkbox" type="checkbox" />
+              Flagged only
+            </label>
+          </div>
         </div>
 
         <div id="review-note-banner" class="disclaimer-banner">
@@ -290,6 +299,9 @@
     const compareBSelect = document.getElementById("compare-b-select");
     const compareManualBtn = document.getElementById("compare-manual-btn");
     const telemetrySessionsList = document.getElementById("telemetry-sessions-list");
+    const similarityThresholdInput = document.getElementById("similarity-threshold-input");
+    const similarityThresholdLabel = document.getElementById("similarity-threshold-label");
+    const flaggedOnlyCheckbox = document.getElementById("flagged-only-checkbox");
 
     const diffModal = document.getElementById("diff-modal");
     const closeModalBtn = document.getElementById("close-modal-btn");
@@ -534,7 +546,7 @@
               ? "sandbox_review"
               : "--";
           const auditMeta = sub.code_sha256
-            ? `<div class="case-meta">sha256:${escapeHtml(sub.code_sha256.slice(0, 10))} &bull; switches: ${Number(sub.tab_switch_count || 0)}</div>`
+            ? `<div class="case-meta">sha256:${escapeHtml(sub.code_sha256.slice(0, 10))} &bull; switches: ${Number(sub.tab_switch_count || 0)} &bull; disconnects: ${Number(sub.disconnect_count || 0)}</div>`
             : "";
           return `
             <tr>
@@ -743,13 +755,13 @@
             sess.status === "active" ? "passed" : sess.status === "locked" ? "review" : "failed";
           const nextLock = !sess.locked;
           return `
-            <article class="case-card ${sess.tab_switch_count > 0 ? "review-card" : ""}" style="--stagger-index: ${idx};">
+            <article class="case-card ${(sess.tab_switch_count > 0 || sess.disconnect_count > 0) ? "review-card" : ""}" style="--stagger-index: ${idx};">
               <div class="case-header">
                 <span class="case-name">${escapeHtml(sess.student_id)} &bull; ${escapeHtml(sess.problem_id)}</span>
                 <span class="status-pill ${pillCls}">${escapeHtml(sess.status)}</span>
               </div>
               <div class="case-meta">
-                Timer: ${mins}:${secs} &bull; Tab switches: ${Number(sess.tab_switch_count || 0)} &bull; Submissions: ${Number(sess.submission_count || 0)}
+                Timer: ${mins}:${secs} &bull; Tab switches: ${Number(sess.tab_switch_count || 0)} &bull; Disconnects: ${Number(sess.disconnect_count || 0)} &bull; Submissions: ${Number(sess.submission_count || 0)}
               </div>
               <div class="actions">
                 <button
@@ -785,8 +797,10 @@
 
     async function fetchFacultyData() {
       try {
+        const threshold = Number(similarityThresholdInput.value || 85) / 100;
+        const minSimilarity = flaggedOnlyCheckbox.checked ? threshold : 0;
         const [subRes, telRes] = await Promise.all([
-          fetch("/faculty/submissions?limit=50&top_pairs=15"),
+          fetch(`/faculty/submissions?limit=50&top_pairs=15&similarity_threshold=${threshold.toFixed(2)}&min_similarity=${minSimilarity.toFixed(2)}`),
           fetch("/faculty/telemetry?limit=30"),
         ]);
         if (!subRes.ok) throw new Error(`HTTP ${subRes.status}`);
@@ -834,6 +848,11 @@
 
     statusFilter.addEventListener("change", renderSubmissionsTable);
     searchFilter.addEventListener("input", renderSubmissionsTable);
+    similarityThresholdInput.addEventListener("input", () => {
+      similarityThresholdLabel.textContent = `${similarityThresholdInput.value}%`;
+    });
+    similarityThresholdInput.addEventListener("change", fetchFacultyData);
+    flaggedOnlyCheckbox.addEventListener("change", fetchFacultyData);
     refreshBtn.addEventListener("click", fetchFacultyData);
     closeModalBtn.addEventListener("click", closeDiffModal);
     diffModal.addEventListener("click", (e) => {

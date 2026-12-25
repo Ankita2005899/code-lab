@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import re
 import uuid
@@ -11,14 +13,14 @@ from email.parser import BytesParser
 from email.policy import default as email_default_policy
 from itertools import combinations
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from backend.diff_checker import FACULTY_REVIEW_NOTE, compare_submissions
+from backend.diff_checker import DEFAULT_SIMILARITY_THRESHOLD, FACULTY_REVIEW_NOTE, compare_submissions
 from backend.exam_telemetry import (
     DEFAULT_EXAM_DURATION_SECONDS,
     ExamTelemetryStore,
@@ -26,6 +28,7 @@ from backend.exam_telemetry import (
     compute_code_sha256,
 )
 from backend.grader import ExecutionMode, GradingMode, MatchMode, ProblemDefinition, TestCase, load_problem
+from backend.persistence import SQLiteStore
 from backend.queue_worker import QueueWorker, SubmissionJob, SubmissionRecord
 from backend.sandbox_runner import MAX_SOURCE_BYTES
 
@@ -33,6 +36,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
 PROBLEMS_DIR = BASE_DIR / "tests"
 UPLOADS_DIR = BASE_DIR / "uploads"
+DEFAULT_DB_PATH = BASE_DIR / "data" / "codelab.db"
 
 SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
@@ -402,6 +406,8 @@ def _sanitize_problem_for_client(problem: ProblemDefinition) -> dict[str, Any]:
 def _compute_top_similarity_pairs(
     records: list[SubmissionRecord],
     top_k: int = 10,
+    threshold: float = DEFAULT_SIMILARITY_THRESHOLD,
+    min_similarity: float = 0.0,
 ) -> list[dict[str, Any]]:
     """Compute top AST/token similarity pairs across completed submissions per problem."""
     completed = [r for r in records if r.status == "completed" and r.source_code.strip()]
@@ -417,7 +423,10 @@ def _compute_top_similarity_pairs(
             code_b=rec_b.source_code,
             label_a=f"{rec_a.student_id}:{rec_a.submission_id}",
             label_b=f"{rec_b.student_id}:{rec_b.submission_id}",
+            threshold=threshold,
         )
+        if report.similarity_score < min_similarity:
+            continue
         pairs.append(
             {
                 "problem_id": rec_a.problem_id,
@@ -427,6 +436,7 @@ def _compute_top_similarity_pairs(
                 "student_b": rec_b.student_id,
                 "similarity_score": report.similarity_score,
                 "similarity_percent": report.similarity_percent,
+                "threshold": report.threshold,
                 "flagged": report.flagged,
                 "analysis_mode": report.analysis_mode,
                 "unified_diff": report.unified_diff,
@@ -445,13 +455,16 @@ def create_app(
     frontend_dir: Path = FRONTEND_DIR,
     uploads_dir: Path = UPLOADS_DIR,
     telemetry_store: ExamTelemetryStore | None = None,
+    db_path: Path | None = DEFAULT_DB_PATH,
     start_worker: bool = True,
 ) -> FastAPI:
     """Create and configure the FastAPI application instance."""
-    active_worker = worker or QueueWorker(problems_dir=problems_dir)
+    storage = SQLiteStore(db_path) if db_path is not None else None
+    active_worker = worker or QueueWorker(problems_dir=problems_dir, storage=storage)
     active_telemetry = telemetry_store or ExamTelemetryStore(
         redis_url=active_worker.redis_url,
         force_memory=(active_worker.backend_mode == "memory"),
+        storage=storage,
     )
     uploads_dir.mkdir(parents=True, exist_ok=True)
 
@@ -896,10 +909,13 @@ def create_app(
         response: Response,
         limit: int = Query(default=50, ge=1, le=200),
         top_pairs: int = Query(default=10, ge=1, le=50),
+        similarity_threshold: float = Query(default=DEFAULT_SIMILARITY_THRESHOLD, ge=0.0, le=1.0),
+        min_similarity: float = Query(default=0.0, ge=0.0, le=1.0),
     ) -> dict[str, Any]:
         """List recent submissions and top AST/token similarity pairs for faculty review."""
         response.headers["Cache-Control"] = "no-store"
         records = active_worker.list_results(limit=limit)
+        sessions_by_id = {s.session_id: s for s in active_telemetry.list_sessions(limit=200)}
         summaries = [
             {
                 "submission_id": rec.submission_id,
@@ -910,7 +926,16 @@ def create_app(
                 "execution_mode": rec.execution_mode,
                 "needs_faculty_review": rec.needs_faculty_review,
                 "exam_session_id": rec.exam_session_id,
-                "tab_switch_count": rec.tab_switch_count,
+                "tab_switch_count": (
+                    sessions_by_id[rec.exam_session_id].tab_switch_count
+                    if rec.exam_session_id and rec.exam_session_id in sessions_by_id
+                    else rec.tab_switch_count
+                ),
+                "disconnect_count": (
+                    sessions_by_id[rec.exam_session_id].disconnect_count
+                    if rec.exam_session_id and rec.exam_session_id in sessions_by_id
+                    else 0
+                ),
                 "code_sha256": rec.code_sha256,
                 "priority": rec.priority,
                 "attempt": rec.attempt,
@@ -931,13 +956,95 @@ def create_app(
             }
             for rec in records
         ]
-        pairs = _compute_top_similarity_pairs(records, top_k=top_pairs)
+        pairs = _compute_top_similarity_pairs(
+            records,
+            top_k=top_pairs,
+            threshold=similarity_threshold,
+            min_similarity=min_similarity,
+        )
         return {
             "queue_backend": active_worker.backend_mode,
             "queue_depth": active_worker.queue_depth(),
+            "similarity_threshold": similarity_threshold,
+            "min_similarity": min_similarity,
             "submissions": summaries,
             "top_similarity_pairs": pairs,
             "review_note": FACULTY_REVIEW_NOTE,
+        }
+
+    @application.get("/faculty/gradebook")
+    def export_faculty_gradebook(
+        response: Response,
+        format: Literal["json", "csv"] = Query(default="json"),
+        limit: int = Query(default=200, ge=1, le=1000),
+    ) -> Any:
+        """Export durable gradebook records and telemetry counters as JSON or CSV."""
+        records = active_worker.list_results(limit=limit)
+        sessions_by_id = {s.session_id: s for s in active_telemetry.list_sessions(limit=limit)}
+
+        rows = []
+        for rec in records:
+            sess = sessions_by_id.get(rec.exam_session_id) if rec.exam_session_id else None
+            rows.append(
+                {
+                    "submission_id": rec.submission_id,
+                    "student_id": rec.student_id,
+                    "problem_id": rec.problem_id,
+                    "status": rec.status,
+                    "grading_mode": rec.grading_mode,
+                    "execution_mode": rec.execution_mode,
+                    "needs_faculty_review": rec.needs_faculty_review,
+                    "score": rec.grade.score if rec.grade else None,
+                    "passed": rec.grade.passed if rec.grade else None,
+                    "total": rec.grade.total if rec.grade else None,
+                    "tab_switch_count": sess.tab_switch_count if sess else rec.tab_switch_count,
+                    "disconnect_count": sess.disconnect_count if sess else 0,
+                    "exam_session_id": rec.exam_session_id or "",
+                    "code_sha256": rec.code_sha256,
+                    "created_at": rec.created_at,
+                    "completed_at": rec.completed_at,
+                }
+            )
+
+        if format == "csv":
+            buf = io.StringIO()
+            fieldnames = [
+                "submission_id",
+                "student_id",
+                "problem_id",
+                "status",
+                "grading_mode",
+                "execution_mode",
+                "needs_faculty_review",
+                "score",
+                "passed",
+                "total",
+                "tab_switch_count",
+                "disconnect_count",
+                "exam_session_id",
+                "code_sha256",
+                "created_at",
+                "completed_at",
+            ]
+            writer = csv.DictWriter(buf, fieldnames=fieldnames)
+            writer.writeheader()
+            for row in rows:
+                writer.writerow(row)
+            return Response(
+                content=buf.getvalue(),
+                media_type="text/csv; charset=utf-8",
+                headers={
+                    "Content-Disposition": 'attachment; filename="codelab-gradebook.csv"',
+                    "Cache-Control": "no-store",
+                },
+            )
+
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Content-Disposition"] = 'attachment; filename="codelab-gradebook.json"'
+        return {
+            "exported_count": len(rows),
+            "durable_storage": str(storage.db_path) if storage is not None else "memory",
+            "gradebook": rows,
         }
 
     application.mount(

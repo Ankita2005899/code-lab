@@ -208,15 +208,16 @@ def _asgi_request(
         (k.lower().encode("latin-1"), v.encode("latin-1"))
         for k, v in (headers or {}).items()
     ]
+    clean_path, _, query = path.partition("?")
     scope = {
         "type": "http",
         "asgi": {"version": "3.0"},
         "http_version": "1.1",
         "method": method.upper(),
         "scheme": "http",
-        "path": path,
-        "raw_path": path.encode("ascii"),
-        "query_string": b"",
+        "path": clean_path,
+        "raw_path": clean_path.encode("ascii"),
+        "query_string": query.encode("ascii"),
         "headers": raw_headers,
         "client": ("127.0.0.1", 50000),
         "server": ("127.0.0.1", 8000),
@@ -887,6 +888,116 @@ def test_server_exam_timer_telemetry_and_auditability(tmp_path: Path) -> None:
     assert fac_sessions[0]["status"] == "expired"
     assert fac_sessions[0]["tab_switch_count"] == 1
     assert fac_sessions[0]["submission_count"] == 1
+
+
+def test_durable_sqlite_persistence_disconnects_threshold_and_gradebook(tmp_path: Path) -> None:
+    """Verify SQLite persistence across restarts, disconnect telemetry, AST threshold, and CSV/JSON export."""
+    pytest.importorskip("fastapi")
+    import csv
+    import io
+    from backend.app import create_app
+    from backend.exam_telemetry import ExamTelemetryStore
+    from backend.persistence import SQLiteStore
+
+    class StubRunner:
+        def run(self, source_code: str, stdin_data: str = "") -> SandboxResult:
+            a, b = map(int, stdin_data.split())
+            return SandboxResult(status="ok", stdout=f"{a + b}\n", stderr="", duration_ms=2.0)
+
+    db_file = tmp_path / "data" / "codelab.db"
+    problems_dir = Path(__file__).resolve().parent
+
+    # Instance 1: Create sessions, record disconnect, submit two similar solutions & one distinct
+    store_1 = SQLiteStore(db_file)
+    worker_1 = QueueWorker(runner=StubRunner(), problems_dir=problems_dir, force_memory=True, storage=store_1)
+    tel_1 = ExamTelemetryStore(force_memory=True, storage=store_1)
+    app_1 = create_app(
+        worker=worker_1,
+        problems_dir=problems_dir,
+        uploads_dir=tmp_path / "uploads",
+        telemetry_store=tel_1,
+        db_path=None,
+        start_worker=False,
+    )
+
+    _, _, s1_body = _asgi_request(
+        app_1,
+        "POST",
+        "/exam/sessions",
+        headers={"content-type": "application/json"},
+        body=json.dumps({"student_id": "stu_a", "problem_id": "sum-two-numbers"}).encode("utf-8"),
+    )
+    sess_a_id = json.loads(s1_body)["session_id"]
+    _, _, dis_body = _asgi_request(
+        app_1,
+        "POST",
+        "/exam/telemetry",
+        headers={"content-type": "application/json"},
+        body=json.dumps({"session_id": sess_a_id, "event_type": "client_disconnect", "detail": "offline"}).encode("utf-8"),
+    )
+    assert json.loads(dis_body)["disconnect_count"] == 1
+
+    submissions = [
+        ("stu_a", "x, y = map(int, input().split())\nprint(x + y)\n", sess_a_id),
+        ("stu_b", "p, q = map(int, input().split())\nprint(p + q)\n", None),
+        ("stu_c", "nums = [int(v) for v in input().split()]\ntotal = 0\nfor n in nums:\n    total += n\nprint(total)\n", None),
+    ]
+    for student, code, sid in submissions:
+        payload = {"problem_id": "sum-two-numbers", "student_id": student, "source_code": code}
+        if sid:
+            payload["exam_session_id"] = sid
+        sc, _, _ = _asgi_request(
+            app_1, "POST", "/submissions", headers={"content-type": "application/json"}, body=json.dumps(payload).encode("utf-8")
+        )
+        assert sc == 202
+
+    while worker_1.process_next() is not None:
+        pass
+
+    # Instance 2: Simulate fresh app/process restart reading from the same SQLite database
+    store_2 = SQLiteStore(db_file)
+    worker_2 = QueueWorker(runner=StubRunner(), problems_dir=problems_dir, force_memory=True, storage=store_2)
+    tel_2 = ExamTelemetryStore(force_memory=True, storage=store_2)
+    app_2 = create_app(
+        worker=worker_2,
+        problems_dir=problems_dir,
+        uploads_dir=tmp_path / "uploads",
+        telemetry_store=tel_2,
+        db_path=None,
+        start_worker=False,
+    )
+
+    # 1. Threshold filtering: min_similarity=0.95 returns only the exact-structure stu_a vs stu_b pair
+    sc_fac, _, fac_body = _asgi_request(
+        app_2,
+        "GET",
+        "/faculty/submissions?similarity_threshold=0.95&min_similarity=0.95",
+    )
+    assert sc_fac == 200
+    fac_json = json.loads(fac_body)
+    assert len(fac_json["submissions"]) == 3
+    assert len(fac_json["top_similarity_pairs"]) == 1
+    pair = fac_json["top_similarity_pairs"][0]
+    assert {pair["student_a"], pair["student_b"]} == {"stu_a", "stu_b"}
+    assert pair["flagged"] is True
+    assert "not proof of cheating" in pair["review_note"].lower()
+
+    # 2. Gradebook export in JSON and CSV formats retains persisted records & disconnect counts
+    sc_gb_json, _, gb_json_body = _asgi_request(app_2, "GET", "/faculty/gradebook?format=json")
+    assert sc_gb_json == 200
+    gb_data = json.loads(gb_json_body)
+    assert gb_data["exported_count"] == 3
+    stu_a_row = [r for r in gb_data["gradebook"] if r["student_id"] == "stu_a"][0]
+    assert stu_a_row["score"] == 100.0
+    assert stu_a_row["disconnect_count"] == 1
+
+    sc_gb_csv, csv_headers, gb_csv_body = _asgi_request(app_2, "GET", "/faculty/gradebook?format=csv")
+    assert sc_gb_csv == 200
+    assert "text/csv" in csv_headers.get("content-type", "")
+    csv_rows = list(csv.DictReader(io.StringIO(gb_csv_body.decode("utf-8"))))
+    assert len(csv_rows) == 3
+    assert any(r["student_id"] == "stu_a" and r["disconnect_count"] == "1" for r in csv_rows)
+
 
 
 

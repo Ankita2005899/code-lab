@@ -358,6 +358,31 @@
       recordFocusLoss("window_blur", "window blur");
     });
 
+    window.addEventListener("offline", () => {
+      appendAuditEvent("Network/LAN connection dropped (offline).");
+      sendTelemetryEvent("client_disconnect", "Browser reported offline");
+    });
+
+    window.addEventListener("online", () => {
+      appendAuditEvent("Network/LAN connection restored (online).");
+      sendTelemetryEvent("client_reconnect", "Browser returned online");
+    });
+
+    window.addEventListener("pagehide", () => {
+      if (!activeExamSessionId || !navigator.sendBeacon) return;
+      const blob = new Blob(
+        [
+          JSON.stringify({
+            session_id: activeExamSessionId,
+            event_type: "client_disconnect",
+            detail: "Student navigated away or closed window (pagehide)",
+          }),
+        ],
+        { type: "application/json" }
+      );
+      navigator.sendBeacon("/exam/telemetry", blob);
+    });
+
     timerToggleBtn.addEventListener("click", () => {
       if (examTimerInterval) {
         clearInterval(examTimerInterval);

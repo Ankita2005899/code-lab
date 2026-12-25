@@ -14,12 +14,16 @@ except ImportError:
     redis = None  # type: ignore[assignment]
 from pydantic import BaseModel, Field
 
+from backend.persistence import SQLiteStore
+
 ExamStatus = Literal["active", "locked", "expired"]
 TelemetryEventType = Literal[
     "session_started",
     "tab_hidden",
     "tab_visible",
     "window_blur",
+    "client_disconnect",
+    "client_reconnect",
     "editor_locked",
     "editor_unlocked",
     "timer_expired",
@@ -54,6 +58,7 @@ class ExamSession(BaseModel):
     locked: bool = False
     lock_reason: str = ""
     tab_switch_count: int = 0
+    disconnect_count: int = 0
     submission_ids: list[str] = Field(default_factory=list)
     events: list[TelemetryEvent] = Field(default_factory=list)
 
@@ -89,6 +94,7 @@ class ExamSession(BaseModel):
             "locked": self.locked,
             "lock_reason": self.lock_reason,
             "tab_switch_count": self.tab_switch_count,
+            "disconnect_count": self.disconnect_count,
             "submission_count": len(self.submission_ids),
             "submission_ids": list(self.submission_ids),
             "events": [ev.model_dump() for ev in self.events[-25:]],
@@ -108,8 +114,10 @@ class ExamTelemetryStore:
         redis_url: str = "redis://localhost:6379/0",
         key_prefix: str = "code_lab:exam",
         force_memory: bool = False,
+        storage: SQLiteStore | None = None,
     ) -> None:
         self.key_prefix = key_prefix
+        self._storage = storage
         self._lock = threading.Lock()
         self._sessions: dict[str, str] = {}
         self._session_order: list[str] = []
@@ -140,6 +148,15 @@ class ExamTelemetryStore:
 
     def _save_session(self, session: ExamSession) -> None:
         payload = session.model_dump_json()
+        if self._storage is not None:
+            self._storage.save_exam_session(
+                session_id=session.session_id,
+                student_id=session.student_id,
+                problem_id=session.problem_id,
+                started_at=session.started_at,
+                session_json=payload,
+            )
+
         if self._redis_client is not None:
             try:
                 self._redis_client.set(self._session_key(session.session_id), payload)
@@ -165,13 +182,21 @@ class ExamTelemetryStore:
         if self._redis_client is not None:
             try:
                 raw = self._redis_client.get(self._session_key(session_id))
-                return ExamSession.model_validate_json(raw) if raw else None
+                if raw:
+                    return ExamSession.model_validate_json(raw)
             except Exception:
                 self._redis_client = None
 
         with self._lock:
             raw = self._sessions.get(session_id)
-        return ExamSession.model_validate_json(raw) if raw else None
+        if raw:
+            return ExamSession.model_validate_json(raw)
+
+        if self._storage is not None:
+            stored = self._storage.get_exam_session(session_id)
+            if stored:
+                return ExamSession.model_validate_json(stored)
+        return None
 
     def get_session_for_student(self, student_id: str, problem_id: str) -> ExamSession | None:
         """Retrieve the latest ExamSession for a (student_id, problem_id) pair."""
@@ -185,7 +210,16 @@ class ExamTelemetryStore:
         if sid is None:
             with self._lock:
                 sid = self._lookup_index.get((student_id, problem_id))
-        return self.get_session(sid) if sid else None
+        if sid:
+            found = self.get_session(sid)
+            if found is not None:
+                return found
+
+        if self._storage is not None:
+            stored = self._storage.get_latest_exam_session_for_student(student_id, problem_id)
+            if stored:
+                return ExamSession.model_validate_json(stored)
+        return None
 
     def start_or_get_session(
         self,
@@ -234,6 +268,8 @@ class ExamTelemetryStore:
 
         if event_type in ("tab_hidden", "window_blur"):
             session.tab_switch_count += 1
+        elif event_type == "client_disconnect":
+            session.disconnect_count += 1
 
         event = TelemetryEvent(
             session_id=session.session_id,
@@ -320,6 +356,11 @@ class ExamTelemetryStore:
 
     def list_sessions(self, limit: int = 50) -> list[ExamSession]:
         """Return recent exam sessions ordered newest first."""
+        if self._storage is not None:
+            rows = self._storage.list_exam_sessions(limit=limit)
+            if rows:
+                return [ExamSession.model_validate_json(raw) for raw in rows]
+
         ids: list[str] = []
         if self._redis_client is not None:
             try:
