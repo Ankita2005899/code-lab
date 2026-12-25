@@ -186,7 +186,10 @@
     <div class="right-column">
       <section class="panel" style="--stagger-index: 2;">
         <div class="panel-header">
-          <h2>Top Similarity Pairs</h2>
+          <div>
+            <h2>AST Similarity Review Table</h2>
+            <p class="muted">Threshold-filtered structural comparisons for faculty inspection.</p>
+          </div>
           <div class="control-group">
             <label for="similarity-threshold-input" class="muted">Threshold: <span id="similarity-threshold-label" class="readout-value">85%</span></label>
             <input id="similarity-threshold-input" type="range" min="50" max="100" step="5" value="85" aria-label="Similarity flag threshold" />
@@ -201,8 +204,29 @@
           Similarity flags require faculty review and are NOT proof of cheating.
         </div>
 
-        <div id="similarity-pairs-list" class="sample-list">
-          <p class="muted">No similarity pairs computed yet (needs 2+ completed submissions).</p>
+        <div id="similarity-summary-row" class="meta-row">
+          <span class="meta-chip">Pairs: 0</span>
+          <span class="meta-chip">Flagged for Review: 0</span>
+        </div>
+
+        <div style="overflow-x: auto;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Student Pair</th>
+                <th>Problem</th>
+                <th>Analysis</th>
+                <th>Similarity</th>
+                <th>Review Flag</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="similarity-pairs-tbody">
+              <tr>
+                <td colspan="6" class="muted">No similarity pairs computed yet (needs 2+ completed submissions).</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </section>
 
@@ -294,7 +318,8 @@
     const facultyStats = document.getElementById("faculty-stats");
     const submissionsTbody = document.getElementById("submissions-tbody");
     const reviewNoteBanner = document.getElementById("review-note-banner");
-    const similarityPairsList = document.getElementById("similarity-pairs-list");
+    const similaritySummaryRow = document.getElementById("similarity-summary-row");
+    const similarityPairsTbody = document.getElementById("similarity-pairs-tbody");
     const compareASelect = document.getElementById("compare-a-select");
     const compareBSelect = document.getElementById("compare-b-select");
     const compareManualBtn = document.getElementById("compare-manual-btn");
@@ -621,40 +646,54 @@
     }
 
     function renderSimilarityPairs() {
-      if (!allPairs || allPairs.length === 0) {
-        similarityPairsList.innerHTML =
-          '<p class="muted">No similarity pairs computed yet (needs 2+ completed submissions from distinct students).</p>';
+      const thresholdPct = Number(similarityThresholdInput.value || 85);
+      const flaggedOnly = Boolean(flaggedOnlyCheckbox.checked);
+
+      const evaluated = (allPairs || []).map((pair, idx) => {
+        const pct = Number(pair.similarity_percent || 0);
+        const isFlagged = pct >= thresholdPct;
+        return { ...pair, _idx: idx, _flagged: isFlagged };
+      });
+      const flaggedCount = evaluated.filter((p) => p._flagged).length;
+      const visiblePairs = flaggedOnly ? evaluated.filter((p) => p._flagged) : evaluated;
+
+      similaritySummaryRow.innerHTML = `
+        <span class="meta-chip">Pairs Evaluated: ${evaluated.length}</span>
+        <span class="meta-chip">Flagged (&ge; ${thresholdPct}%): ${flaggedCount}</span>
+      `;
+
+      if (visiblePairs.length === 0) {
+        similarityPairsTbody.innerHTML = `<tr><td colspan="6" class="muted">${
+          evaluated.length === 0
+            ? "No similarity pairs computed yet (needs 2+ completed submissions from distinct students)."
+            : "No pairs meet the current threshold filter."
+        }</td></tr>`;
         return;
       }
 
-      similarityPairsList.innerHTML = allPairs
-        .map((pair, idx) => {
-          const badgeClass =
-            pair.similarity_percent >= 90 ? "high" : pair.flagged ? "flagged" : "";
-          const cardClass = pair.flagged ? "review-card" : "";
-          const reviewBadge = pair.flagged
-            ? '<span class="status-pill review">Review</span>'
+      similarityPairsTbody.innerHTML = visiblePairs
+        .map((pair) => {
+          const pct = Number(pair.similarity_percent || 0);
+          const badgeClass = pct >= 90 ? "high" : pair._flagged ? "flagged" : "";
+          const reviewBadge = pair._flagged
+            ? '<span class="status-pill review">Needs Review</span>'
             : '<span class="status-pill passed">Normal</span>';
           return `
-            <article class="case-card ${cardClass}" style="--stagger-index: ${idx};">
-              <div class="case-header">
-                <span class="case-name">${escapeHtml(pair.student_a)} vs ${escapeHtml(pair.student_b)}</span>
-                <div class="actions">
-                  ${reviewBadge}
-                  <span class="similarity-badge ${badgeClass}">${Number(pair.similarity_percent).toFixed(1)}%</span>
-                </div>
-              </div>
-              <div class="case-meta">
-                ${escapeHtml(pair.problem_id)} &bull;
-                ${escapeHtml(pair.submission_a)} / ${escapeHtml(pair.submission_b)} &bull;
-                mode: ${escapeHtml(pair.analysis_mode)}
-              </div>
-              <div>
-                <button type="button" class="btn primary open-pair-btn" data-index="${idx}">
-                  Compare Side-by-Side
+            <tr>
+              <td>
+                <div class="case-name">${escapeHtml(pair.student_a)} vs ${escapeHtml(pair.student_b)}</div>
+                <div class="case-meta">${escapeHtml(pair.submission_a)} / ${escapeHtml(pair.submission_b)}</div>
+              </td>
+              <td class="case-meta">${escapeHtml(pair.problem_id)}</td>
+              <td class="case-meta">${escapeHtml(pair.analysis_mode)}</td>
+              <td><span class="similarity-badge ${badgeClass}">${pct.toFixed(1)}%</span></td>
+              <td>${reviewBadge}</td>
+              <td>
+                <button type="button" class="btn primary open-pair-btn" data-index="${pair._idx}">
+                  Compare
                 </button>
-              </div>
-            </article>
+              </td>
+            </tr>
           `;
         })
         .join("");
@@ -663,6 +702,8 @@
         btn.addEventListener("click", () => {
           const pair = allPairs[Number(btn.getAttribute("data-index"))];
           if (!pair) return;
+          const pct = Number(pair.similarity_percent || 0);
+          const isFlagged = pct >= thresholdPct;
           const subA = allSubmissions.find((s) => s.submission_id === pair.submission_a);
           const subB = allSubmissions.find((s) => s.submission_id === pair.submission_b);
           openDiffModal({
@@ -670,8 +711,8 @@
             codeA: subA ? subA.source_code : "",
             labelB: `${pair.student_b} (${pair.submission_b})`,
             codeB: subB ? subB.source_code : "",
-            similarityPercent: pair.similarity_percent,
-            flagged: pair.flagged,
+            similarityPercent: pct,
+            flagged: isFlagged,
             unifiedDiff: pair.unified_diff || [],
             reviewNote: pair.review_note,
           });
@@ -850,9 +891,13 @@
     searchFilter.addEventListener("input", renderSubmissionsTable);
     similarityThresholdInput.addEventListener("input", () => {
       similarityThresholdLabel.textContent = `${similarityThresholdInput.value}%`;
+      renderSimilarityPairs();
     });
     similarityThresholdInput.addEventListener("change", fetchFacultyData);
-    flaggedOnlyCheckbox.addEventListener("change", fetchFacultyData);
+    flaggedOnlyCheckbox.addEventListener("change", () => {
+      renderSimilarityPairs();
+      fetchFacultyData();
+    });
     refreshBtn.addEventListener("click", fetchFacultyData);
     closeModalBtn.addEventListener("click", closeDiffModal);
     diffModal.addEventListener("click", (e) => {
