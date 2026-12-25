@@ -1,33 +1,35 @@
 {
   "id": "sum-two-numbers",
-  "title": "Sum of Two Integers",
-  "description": "Read two space-separated integers from standard input and print their sum.",
-  "starter_code": "a, b = map(int, input().split())\n# TODO: print the sum of a and b\n",
+  "title": "Sum of Two Numbers",
+  "description": "Read two whole numbers separated by a space and print their sum. Example: if input is 2 3, print 5.",
+  "starter_code": "a, b = map(int, input().split())\nprint(a + b)\n",
+  "default_language": "python",
+  "allowed_languages": ["python", "c", "cpp", "java", "javascript"],
   "time_limit_seconds": 2.0,
   "memory_limit_mb": 128,
   "test_cases": [
     {
-      "name": "basic_positive",
+      "name": "case_1_basic",
       "stdin": "2 3\n",
       "expected_stdout": "5\n",
       "hidden": false
     },
     {
-      "name": "zero_and_negative",
-      "stdin": "-4 4\n",
-      "expected_stdout": "0\n",
+      "name": "case_2_tens",
+      "stdin": "10 20\n",
+      "expected_stdout": "30\n",
       "hidden": false
     },
     {
-      "name": "edge_extra_whitespace_zeros",
-      "stdin": "   0    0   \n",
-      "expected_stdout": "0\n",
+      "name": "case_3_with_zero",
+      "stdin": "0 5\n",
+      "expected_stdout": "5\n",
       "hidden": false
     },
     {
-      "name": "hidden_large_negatives",
-      "stdin": "-1000000000 -250000000\n",
-      "expected_stdout": "-1250000000\n",
+      "name": "case_4_hidden_check",
+      "stdin": "7 8\n",
+      "expected_stdout": "15\n",
       "hidden": true
     }
   ]

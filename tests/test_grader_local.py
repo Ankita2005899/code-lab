@@ -1096,6 +1096,50 @@ def test_worker_pool_concurrency_and_artifacts(tmp_path: Path) -> None:
         worker.stop()
 
 
+def test_language_selector_and_simple_test_cases(tmp_path: Path) -> None:
+    """Verify multi-language sandbox command building and submission language propagation."""
+    pytest.importorskip("fastapi")
+    from backend.app import create_app
+
+    runner = SandboxRunner()
+    assert "gcc /sandbox/code/solution.c" in " ".join(runner.build_docker_command(tmp_path, "c1", language="c"))
+    assert "g++ /sandbox/code/solution.cpp" in " ".join(runner.build_docker_command(tmp_path, "c2", language="cpp"))
+    assert "javac -d /tmp /sandbox/code/Main.java" in " ".join(runner.build_docker_command(tmp_path, "c3", language="java"))
+    assert "node /sandbox/code/solution.js" in " ".join(runner.build_docker_command(tmp_path, "c4", language="javascript"))
+
+    class LangStubRunner:
+        def run(self, source_code: str, stdin_data: str = "", language: str = "python") -> SandboxResult:
+            a, b = map(int, stdin_data.split())
+            return SandboxResult(status="ok", stdout=f"{a + b}\n", stderr="", duration_ms=1.0)
+
+    problems_dir = Path(__file__).resolve().parent
+    worker = QueueWorker(runner=LangStubRunner(), problems_dir=problems_dir, force_memory=True)
+    app = create_app(worker=worker, problems_dir=problems_dir, uploads_dir=tmp_path / "uploads", db_path=None, start_worker=False)
+
+    sc, _, body = _asgi_request(
+        app,
+        "POST",
+        "/submissions",
+        headers={"content-type": "application/json"},
+        body=json.dumps(
+            {
+                "problem_id": "sum-two-numbers",
+                "language": "cpp",
+                "student_id": "lang-stu",
+                "source_code": "#include <iostream>\nint main(){return 0;}",
+            }
+        ).encode("utf-8"),
+    )
+    assert sc == 202
+    sub_json = json.loads(body)
+    assert sub_json["language"] == "cpp"
+    worker.process_next()
+    sc_get, _, get_body = _asgi_request(app, "GET", f"/submissions/{sub_json['submission_id']}")
+    assert sc_get == 200
+    assert json.loads(get_body)["language"] == "cpp"
+
+
+
 
 
 

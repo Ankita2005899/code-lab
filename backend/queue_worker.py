@@ -34,7 +34,7 @@ from backend.grader import (
     TestCase,
     load_problem,
 )
-from backend.sandbox_runner import SandboxRunner
+from backend.sandbox_runner import LanguageType, SandboxRunner
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 QUEUE_NAME = os.getenv("CODE_LAB_QUEUE", "code_lab:jobs")
@@ -52,6 +52,7 @@ class SubmissionJob(BaseModel):
     submission_id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
     student_id: str = "anonymous"
     problem_id: str = "sum-two-numbers"
+    language: LanguageType = "python"
     source_code: str
     reference_code: str | None = None
     problem_path: str | None = None
@@ -79,6 +80,7 @@ class SubmissionRecord(BaseModel):
     submission_id: str
     student_id: str = "anonymous"
     problem_id: str
+    language: LanguageType = "python"
     status: JobStatus = "queued"
     grading_mode: GradingMode = "test_case"
     execution_mode: ExecutionMode = "auto_grade"
@@ -318,6 +320,7 @@ class QueueWorker:
             submission_id=queued_job.submission_id,
             student_id=queued_job.student_id,
             problem_id=queued_job.problem_id,
+            language=queued_job.language,
             status="queued",
             grading_mode=queued_job.grading_mode,
             execution_mode=queued_job.execution_mode,
@@ -576,6 +579,7 @@ class QueueWorker:
             submission_id=job.submission_id,
             student_id=job.student_id,
             problem_id=job.problem_id,
+            language=job.language,
             status="running",
             grading_mode=job.grading_mode,
             execution_mode=job.execution_mode,
@@ -595,7 +599,11 @@ class QueueWorker:
 
         try:
             problem = self._resolve_problem(job)
-            grade_report = self.grader.grade_problem(problem, job.source_code)
+            grade_report = (
+                self.grader.grade_problem(problem, job.source_code)
+                if job.language == "python"
+                else self.grader.grade_problem(problem, job.source_code, language=job.language)
+            )
 
             live_diffs: dict[str, DiffResult] = {}
             if problem.grading_mode != "sandbox_review":
@@ -631,6 +639,7 @@ class QueueWorker:
                 submission_id=job.submission_id,
                 student_id=job.student_id,
                 problem_id=job.problem_id,
+                language=job.language,
                 status="completed",
                 grading_mode=problem.grading_mode,
                 execution_mode=problem.execution_mode,
@@ -658,6 +667,7 @@ class QueueWorker:
                 submission_id=job.submission_id,
                 student_id=job.student_id,
                 problem_id=job.problem_id,
+                language=job.language,
                 status="failed",
                 grading_mode=job.grading_mode,
                 execution_mode=job.execution_mode,
@@ -691,6 +701,7 @@ class QueueWorker:
                     submission_id=job.submission_id,
                     student_id=job.student_id,
                     problem_id=job.problem_id,
+                    language=job.language,
                     status="retrying",
                     grading_mode=job.grading_mode,
                     execution_mode=job.execution_mode,
@@ -717,6 +728,7 @@ class QueueWorker:
                 submission_id=job.submission_id,
                 student_id=job.student_id,
                 problem_id=job.problem_id,
+                language=job.language,
                 status="failed",
                 grading_mode=job.grading_mode,
                 execution_mode=job.execution_mode,

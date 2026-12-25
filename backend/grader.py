@@ -9,7 +9,14 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 from backend.diff_checker import DiffResult, compute_diff, normalize_stdout
-from backend.sandbox_runner import SandboxResult, SandboxRunner, StatusType, VerdictType, classify_verdict
+from backend.sandbox_runner import (
+    LanguageType,
+    SandboxResult,
+    SandboxRunner,
+    StatusType,
+    VerdictType,
+    classify_verdict,
+)
 
 GradingMode = Literal["test_case", "sandbox_review"]
 ExecutionMode = Literal["auto_grade", "sandbox_review"]
@@ -32,6 +39,10 @@ class ProblemDefinition(BaseModel):
     title: str
     description: str = ""
     starter_code: str = ""
+    default_language: LanguageType = "python"
+    allowed_languages: list[LanguageType] = Field(
+        default_factory=lambda: ["python", "c", "cpp", "java", "javascript"]
+    )
     grading_mode: GradingMode = "test_case"
     execution_mode: ExecutionMode = "auto_grade"
     match_mode: MatchMode = "normalized"
@@ -137,6 +148,7 @@ class Grader:
         timeout_seconds: float = 5.0,
         memory_limit_mb: int = 128,
         match_mode: MatchMode = "normalized",
+        language: LanguageType = "python",
     ) -> GradeReport:
         """Execute and auto-grade source_code against all test_cases."""
         runner = self._get_runner(timeout_seconds, memory_limit_mb)
@@ -144,7 +156,11 @@ class Grader:
         passed_count = 0
 
         for case in test_cases:
-            result: SandboxResult = runner.run(source_code=source_code, stdin_data=case.stdin)
+            result: SandboxResult = (
+                runner.run(source_code=source_code, stdin_data=case.stdin)
+                if language == "python"
+                else runner.run(source_code=source_code, stdin_data=case.stdin, language=language)
+            )
             diff = compute_diff(
                 expected=case.expected_stdout,
                 actual=result.stdout,
@@ -219,10 +235,15 @@ class Grader:
         self,
         problem: ProblemDefinition,
         source_code: str,
+        language: LanguageType = "python",
     ) -> GradeReport:
         """Run code once in the sandbox and flag the output for faculty rubric review."""
         runner = self._get_runner(problem.time_limit_seconds, problem.memory_limit_mb)
-        result: SandboxResult = runner.run(source_code=source_code, stdin_data="")
+        result: SandboxResult = (
+            runner.run(source_code=source_code, stdin_data="")
+            if language == "python"
+            else runner.run(source_code=source_code, stdin_data="", language=language)
+        )
         ran_cleanly = result.status == "ok"
         verdict = classify_verdict(result.status)
 
@@ -264,10 +285,16 @@ class Grader:
             cases=[outcome],
         )
 
-    def grade_problem(self, problem: ProblemDefinition, source_code: str) -> GradeReport:
+    def grade_problem(
+        self,
+        problem: ProblemDefinition,
+        source_code: str,
+        language: LanguageType | None = None,
+    ) -> GradeReport:
         """Grade a submission using a validated ProblemDefinition."""
+        active_lang: LanguageType = language or problem.default_language
         if problem.grading_mode == "sandbox_review" or problem.execution_mode == "sandbox_review":
-            return self.grade_sandbox_review(problem, source_code)
+            return self.grade_sandbox_review(problem, source_code, language=active_lang)
 
         return self.grade(
             problem_id=problem.id,
@@ -276,6 +303,7 @@ class Grader:
             timeout_seconds=problem.time_limit_seconds,
             memory_limit_mb=problem.memory_limit_mb,
             match_mode=problem.match_mode,
+            language=active_lang,
         )
 
 

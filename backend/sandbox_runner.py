@@ -15,6 +15,15 @@ from pydantic import BaseModel
 
 StatusType = Literal["ok", "tle", "mle", "re"]
 VerdictType = Literal["AC", "WA", "TLE", "MLE", "RE"]
+LanguageType = Literal["python", "c", "cpp", "java", "javascript"]
+
+LANGUAGE_FILENAMES: dict[str, str] = {
+    "python": "solution.py",
+    "c": "solution.c",
+    "cpp": "solution.cpp",
+    "java": "Main.java",
+    "javascript": "solution.js",
+}
 
 DEFAULT_IMAGE = os.getenv("SANDBOX_IMAGE", "code-lab-python:3.12")
 DEFAULT_TIMEOUT_SECONDS = 5.0
@@ -132,9 +141,26 @@ class SandboxRunner:
         self.max_source_bytes = max_source_bytes
         self.max_stdin_bytes = max_stdin_bytes
 
-    def build_docker_command(self, code_dir: Path, container_name: str) -> list[str]:
-        """Build the hardened `docker run` argument list."""
+    def build_docker_command(
+        self,
+        code_dir: Path,
+        container_name: str,
+        language: LanguageType = "python",
+    ) -> list[str]:
+        """Build the hardened `docker run` argument list for the selected language."""
         memory_flag = f"{self.memory_limit_mb}m"
+        filename = LANGUAGE_FILENAMES.get(language, "solution.py")
+        if language == "c":
+            exec_cmd = ["sh", "-c", f"gcc /sandbox/code/{filename} -O2 -o /tmp/app && /tmp/app"]
+        elif language == "cpp":
+            exec_cmd = ["sh", "-c", f"g++ /sandbox/code/{filename} -O2 -o /tmp/app && /tmp/app"]
+        elif language == "java":
+            exec_cmd = ["sh", "-c", f"javac -d /tmp /sandbox/code/{filename} && java -cp /tmp Main"]
+        elif language == "javascript":
+            exec_cmd = ["node", f"/sandbox/code/{filename}"]
+        else:
+            exec_cmd = ["python3", "-I", f"/sandbox/code/{filename}"]
+
         return [
             self.docker_bin,
             "run",
@@ -154,16 +180,14 @@ class SandboxRunner:
             "fsize=1048576:1048576",
             "--read-only",
             "--tmpfs",
-            "/tmp:rw,noexec,nosuid,nodev,size=16m",
+            "/tmp:rw,noexec,nosuid,nodev,size=16m" if language == "python" else "/tmp:rw,nosuid,nodev,size=32m",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges:true",
             "-i",
             "-v",
             f"{code_dir.resolve()}:/sandbox/code:ro",
             self.image,
-            "python3",
-            "-I",
-            "/sandbox/code/solution.py",
+            *exec_cmd,
         ]
 
     def _force_remove_container(self, container_name: str) -> None:
@@ -202,8 +226,9 @@ class SandboxRunner:
         source_code: str,
         stdin_data: str = "",
         expected_stdout: str | None = None,
+        language: LanguageType = "python",
     ) -> SandboxResult:
-        """Execute Python source code inside Docker and return a SandboxResult."""
+        """Execute source code inside Docker and return a SandboxResult."""
         validation_error = self._validate_inputs(source_code, stdin_data)
         if validation_error is not None:
             return SandboxResult(
@@ -219,9 +244,10 @@ class SandboxRunner:
         start = time.perf_counter()
         tmp_path = Path(tempfile.mkdtemp(prefix="codelab_")).resolve()
         container_pending_cleanup = False
+        filename = LANGUAGE_FILENAMES.get(language, "solution.py")
 
         try:
-            script_path = (tmp_path / "solution.py").resolve()
+            script_path = (tmp_path / filename).resolve()
             if not script_path.is_relative_to(tmp_path):
                 return SandboxResult(
                     status="re",
@@ -239,7 +265,11 @@ class SandboxRunner:
             except OSError:
                 pass
 
-            cmd = self.build_docker_command(tmp_path, container_name)
+            cmd = (
+                self.build_docker_command(tmp_path, container_name)
+                if language == "python"
+                else self.build_docker_command(tmp_path, container_name, language=language)
+            )
             container_pending_cleanup = True
 
             try:

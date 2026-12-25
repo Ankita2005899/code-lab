@@ -31,7 +31,7 @@ from backend.exam_telemetry import (
 from backend.grader import ExecutionMode, GradingMode, MatchMode, ProblemDefinition, TestCase, load_problem
 from backend.persistence import SQLiteStore
 from backend.queue_worker import QueueWorker, SubmissionJob, SubmissionRecord
-from backend.sandbox_runner import MAX_SOURCE_BYTES
+from backend.sandbox_runner import MAX_SOURCE_BYTES, LanguageType
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = Path(os.getenv("CODE_LAB_FRONTEND_DIR", str(BASE_DIR / "frontend")))
@@ -272,10 +272,11 @@ def _save_uploaded_manual_image(
 
 
 class SubmissionCreateRequest(BaseModel):
-    """Request payload for submitting Python code for grading with strict input bounds."""
+    """Request payload for submitting student code for grading with strict input bounds."""
 
     problem_id: str = Field(..., min_length=1, max_length=64)
     source_code: str = Field(..., min_length=1, max_length=MAX_SOURCE_BYTES)
+    language: LanguageType = "python"
     student_id: str = Field(default="anonymous", min_length=1, max_length=64)
     reference_code: str | None = Field(default=None, max_length=MAX_SOURCE_BYTES)
     priority: int = Field(default=0, ge=0, le=10)
@@ -354,6 +355,10 @@ class ProblemCreateRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=160)
     description: str = Field(default="", max_length=16_000)
     starter_code: str = Field(default="", max_length=MAX_SOURCE_BYTES)
+    default_language: LanguageType = "python"
+    allowed_languages: list[LanguageType] = Field(
+        default_factory=lambda: ["python", "c", "cpp", "java", "javascript"]
+    )
     grading_mode: GradingMode = "test_case"
     execution_mode: ExecutionMode = "auto_grade"
     match_mode: MatchMode = "normalized"
@@ -390,6 +395,8 @@ def _sanitize_problem_for_client(problem: ProblemDefinition) -> dict[str, Any]:
         "title": problem.title,
         "description": problem.description,
         "starter_code": problem.starter_code,
+        "default_language": problem.default_language,
+        "allowed_languages": problem.allowed_languages,
         "grading_mode": problem.grading_mode,
         "execution_mode": problem.execution_mode,
         "match_mode": problem.match_mode,
@@ -660,6 +667,7 @@ def create_app(
                 "title": fields.get("title") or "",
                 "description": fields.get("description") or "",
                 "starter_code": fields.get("starter_code") or "",
+                "default_language": fields.get("default_language") or "python",
                 "grading_mode": fields.get("grading_mode") or "test_case",
                 "execution_mode": fields.get("execution_mode") or "auto_grade",
                 "match_mode": fields.get("match_mode") or "normalized",
@@ -741,6 +749,8 @@ def create_app(
             title=req.title.strip(),
             description=req.description.strip(),
             starter_code=req.starter_code,
+            default_language=req.default_language,
+            allowed_languages=req.allowed_languages or ["python", "c", "cpp", "java", "javascript"],
             grading_mode=effective_grading_mode,
             execution_mode=effective_execution_mode,
             match_mode=req.match_mode,
@@ -788,6 +798,7 @@ def create_app(
         job = SubmissionJob(
             student_id=payload.student_id,
             problem_id=problem.id,
+            language=payload.language,
             source_code=payload.source_code,
             reference_code=payload.reference_code,
             grading_mode=problem.grading_mode,
@@ -816,6 +827,7 @@ def create_app(
             "submission_id": record.submission_id,
             "student_id": record.student_id,
             "problem_id": record.problem_id,
+            "language": record.language,
             "status": record.status,
             "grading_mode": record.grading_mode,
             "execution_mode": record.execution_mode,
@@ -852,6 +864,7 @@ def create_app(
                     "submission_id": rec.submission_id,
                     "student_id": rec.student_id,
                     "problem_id": rec.problem_id,
+                    "language": rec.language,
                     "status": rec.status,
                     "grading_mode": rec.grading_mode,
                     "execution_mode": rec.execution_mode,
@@ -902,6 +915,7 @@ def create_app(
             "submission_id": record.submission_id,
             "student_id": record.student_id,
             "problem_id": record.problem_id,
+            "language": record.language,
             "status": record.status,
             "grading_mode": record.grading_mode,
             "execution_mode": record.execution_mode,
@@ -978,6 +992,7 @@ def create_app(
                 "submission_id": rec.submission_id,
                 "student_id": rec.student_id,
                 "problem_id": rec.problem_id,
+                "language": rec.language,
                 "status": rec.status,
                 "grading_mode": rec.grading_mode,
                 "execution_mode": rec.execution_mode,
@@ -1054,6 +1069,7 @@ def create_app(
                     "submission_id": rec.submission_id,
                     "student_id": rec.student_id,
                     "problem_id": rec.problem_id,
+                    "language": rec.language,
                     "status": rec.status,
                     "grading_mode": rec.grading_mode,
                     "execution_mode": rec.execution_mode,
@@ -1079,6 +1095,7 @@ def create_app(
                 "submission_id",
                 "student_id",
                 "problem_id",
+                "language",
                 "status",
                 "grading_mode",
                 "execution_mode",

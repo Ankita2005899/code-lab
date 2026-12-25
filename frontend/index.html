@@ -3,90 +3,119 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Code Lab — Student Workspace</title>
+  <title>Sandboxed Code Lab — Student Workspace</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="badge">OFFLINE SANDBOX</span>
+      <span class="badge">OFFLINE LAB</span>
       <h1>Sandboxed Code Lab</h1>
     </div>
+
     <div class="control-group">
-      <span id="exam-timer-chip" class="meta-chip">Exam Timer: 30:00</span>
+      <span id="exam-timer-chip" class="meta-chip">Timer: 30:00</span>
       <span id="lock-status-pill" class="status-pill passed">Unlocked</span>
       <button id="timer-toggle-btn" type="button" class="btn secondary">Start Timer</button>
-      <button id="lock-toggle-btn" type="button" class="btn secondary">Lock Editor</button>
+      <button id="lock-toggle-btn" type="button" class="btn secondary">Lock</button>
     </div>
+
     <nav class="nav-links">
       <a href="/" class="active">Student Lab</a>
-      <a href="/teacher">Faculty Console</a>
+      <a href="/teacher">Teacher Console</a>
     </nav>
   </header>
 
-  <main class="lab-layout">
-    <section class="panel problem-panel" style="--stagger-index: 0;">
-      <div class="panel-header">
-        <h2>Problem Statement</h2>
-        <select id="problem-select" class="field-select" aria-label="Select problem"></select>
+  <main class="student-shell">
+    <!-- Left Sidebar: Language & Problem Selector -->
+    <aside class="side-rail">
+      <div class="rail-section">
+        <h2 class="rail-title">1. Select Language</h2>
+        <div id="language-list" class="lang-list" role="radiogroup" aria-label="Programming language">
+          <button type="button" class="lang-btn active" data-lang="python">
+            <span>Python 3.12</span><span class="lang-ext">.py</span>
+          </button>
+          <button type="button" class="lang-btn" data-lang="c">
+            <span>C (GCC)</span><span class="lang-ext">.c</span>
+          </button>
+          <button type="button" class="lang-btn" data-lang="cpp">
+            <span>C++ (G++)</span><span class="lang-ext">.cpp</span>
+          </button>
+          <button type="button" class="lang-btn" data-lang="java">
+            <span>Java</span><span class="lang-ext">.java</span>
+          </button>
+          <button type="button" class="lang-btn" data-lang="javascript">
+            <span>JavaScript</span><span class="lang-ext">.js</span>
+          </button>
+        </div>
       </div>
 
-      <h3 id="problem-title">Loading problem...</h3>
-      <div class="meta-row">
-        <span id="mode-chip" class="meta-chip">Mode: --</span>
-        <span id="match-mode-chip" class="meta-chip">Match: --</span>
-        <span id="time-limit-chip" class="meta-chip">Time limit: --</span>
-        <span id="memory-limit-chip" class="meta-chip">Memory: --</span>
-        <span id="test-count-chip" class="meta-chip">Tests: --</span>
+      <div class="rail-section">
+        <h2 class="rail-title">2. Select Problem</h2>
+        <select id="problem-select" class="field-select" aria-label="Select problem"></select>
+        <div class="meta-row" style="margin-top: 0.25rem;">
+          <span id="mode-chip" class="meta-chip">Mode: --</span>
+          <span id="time-limit-chip" class="meta-chip">Time: --</span>
+        </div>
       </div>
+
+      <div class="rail-section">
+        <h2 class="rail-title">3. Student ID</h2>
+        <input
+          id="student-id"
+          class="field-input"
+          type="text"
+          value="student-1"
+          placeholder="Enter Roll No / ID"
+          aria-label="Student ID"
+        />
+      </div>
+    </aside>
+
+    <!-- Middle Column: Clean Problem Statement & Samples -->
+    <section class="panel problem-panel">
+      <h2 id="problem-title">Loading problem...</h2>
 
       <div id="problem-description" class="card">
         Loading problem instructions...
       </div>
 
       <div id="manual-image-wrap" class="card" style="display: none;">
-        <h3>Lab Manual Sheet</h3>
+        <h3>Lab Manual Image</h3>
         <img id="manual-image-el" class="manual-image-preview" alt="Lab manual sheet" style="margin-top: 0.5rem;" />
       </div>
 
       <div id="manual-doc-wrap" class="card" style="display: none;">
         <div class="panel-header">
           <h3>Lab Manual Document</h3>
-          <a id="manual-doc-link" class="btn secondary" href="#" target="_blank" rel="noopener">Open Document</a>
+          <a id="manual-doc-link" class="btn secondary" href="#" target="_blank" rel="noopener">Open File</a>
         </div>
-        <p id="manual-doc-name" class="muted" style="margin-top: 0.35rem;"></p>
-        <iframe id="manual-doc-frame" title="Lab manual document preview" style="display: none; width: 100%; height: 280px; border: 1px solid var(--border); border-radius: 8px; margin-top: 0.5rem;"></iframe>
+        <p id="manual-doc-name" class="muted" style="margin-top: 0.3rem;"></p>
+        <iframe id="manual-doc-frame" title="Lab manual document preview" style="display: none; width: 100%; height: 260px; border: 1px solid var(--border); border-radius: 6px; margin-top: 0.45rem;"></iframe>
       </div>
 
       <div id="rubric-wrap" class="card" style="display: none;">
-        <h3>Faculty Grading Rubric</h3>
-        <ul id="rubric-list" style="margin: 0.45rem 0 0 1.2rem; padding: 0;"></ul>
+        <h3>Teacher Evaluation Notes</h3>
+        <ul id="rubric-list" style="margin: 0.4rem 0 0 1.2rem; padding: 0;"></ul>
       </div>
 
       <div id="reference-note-wrap" class="card" style="display: none;">
-        <h3>Reference Output Note</h3>
-        <pre id="reference-note-el" class="io-block" style="margin-top: 0.45rem;"></pre>
+        <h3>Sample Output Reference</h3>
+        <pre id="reference-note-el" class="io-block" style="margin-top: 0.4rem;"></pre>
       </div>
 
       <h3 id="sample-cases-heading" style="display: none;">Sample Test Cases</h3>
       <div id="sample-cases" class="sample-list" style="display: none;"></div>
     </section>
 
+    <!-- Right Column: Code Editor + Clear Results -->
     <div class="right-column">
-      <section class="panel editor-panel" style="--stagger-index: 1;">
+      <section class="panel editor-panel">
         <div class="panel-header">
-          <h2>Python Editor</h2>
-          <div class="control-group">
-            <input
-              id="student-id"
-              class="field-input"
-              type="text"
-              value="student-1"
-              placeholder="Student ID"
-              aria-label="Student ID"
-            />
-            <button id="reset-btn" type="button" class="btn secondary">Reset Starter</button>
-            <button id="run-grade-btn" type="button" class="btn primary">Run &amp; Grade</button>
+          <h2>Code Editor (<span id="active-lang-label">Python 3.12</span>)</h2>
+          <div class="actions">
+            <button id="reset-btn" type="button" class="btn secondary">Reset Template</button>
+            <button id="run-grade-btn" type="button" class="btn primary">Run &amp; Check</button>
           </div>
         </div>
 
@@ -94,23 +123,15 @@
           id="code-editor"
           class="code-input"
           spellcheck="false"
-          aria-label="Python source code editor"
-          placeholder="# Write your Python solution here..."
+          aria-label="Source code editor"
+          placeholder="Write your solution here..."
         ></textarea>
-
-        <div class="status-bar">
-          <div class="readout-group">
-            <span>Tab-Focus Audit: <span id="focus-count-readout" class="readout-value">0</span> switches</span>
-          </div>
-          <button id="clear-audit-btn" type="button" class="btn secondary">Clear Audit Log</button>
-        </div>
-        <pre id="focus-audit-log" class="io-block" style="max-height: 110px; overflow-y: auto;">[Audit] Session active — editor focused.</pre>
       </section>
 
-      <section class="panel results-panel" style="--stagger-index: 2;">
+      <section class="panel results-panel">
         <div class="panel-header">
-          <h2>Grading Results</h2>
-          <span id="status-badge" class="status-pill">Idle</span>
+          <h2>Output &amp; Result</h2>
+          <span id="status-badge" class="status-pill">Ready</span>
         </div>
 
         <div class="status-bar">
@@ -119,52 +140,81 @@
             <span>Passed: <span id="passed-readout" class="readout-value">--</span></span>
           </div>
           <div class="readout-group">
-            <span>Execution Time: <span id="exec-time-readout" class="readout-value">-- ms</span></span>
+            <span>Time: <span id="exec-time-readout" class="readout-value">-- ms</span></span>
           </div>
         </div>
 
-        <div id="error-banner" class="card muted" style="display: none;"></div>
+        <div id="error-banner" class="alert-feedback error" style="display: none;"></div>
 
         <div id="test-results-grid" class="cases-grid">
-          <p class="muted">Click <strong>Run &amp; Grade</strong> to execute your code inside the sandbox.</p>
+          <p class="muted">Click <strong>Run &amp; Check</strong> to run your code.</p>
         </div>
       </section>
 
-      <section class="panel" style="--stagger-index: 3;">
-        <div class="panel-header">
-          <h2>Submission History</h2>
-          <button id="refresh-history-btn" type="button" class="btn secondary">Refresh History</button>
+      <!-- Quiet collapsible drawer so history & audit don't clutter the main screen -->
+      <details class="compact-drawer">
+        <summary>Exam Audit Log &amp; Past Submissions (<span id="focus-count-readout">0</span> tab switches)</summary>
+        <div style="margin-top: 0.75rem; display: flex; flex-direction: column; gap: 0.75rem;">
+          <div class="panel-header">
+            <span class="muted">Tab-focus &amp; run audit trail</span>
+            <div class="actions">
+              <button id="clear-audit-btn" type="button" class="btn secondary">Clear View</button>
+              <button id="refresh-history-btn" type="button" class="btn secondary">Refresh History</button>
+            </div>
+          </div>
+          <pre id="focus-audit-log" class="io-block" style="max-height: 100px; overflow-y: auto;">[Audit] Session active.</pre>
+          <div style="overflow-x: auto;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Language</th>
+                  <th>Result</th>
+                  <th>Timestamps</th>
+                  <th>Open</th>
+                </tr>
+              </thead>
+              <tbody id="history-tbody">
+                <tr><td colspan="5" class="muted">No submissions yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
-        <div style="overflow-x: auto;">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Submission</th>
-                <th>Verdict / Score</th>
-                <th>Compile / Run Timestamps</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody id="history-tbody">
-              <tr>
-                <td colspan="4" class="muted">No submissions recorded yet.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
+      </details>
     </div>
   </main>
 
   <script>
+    const LANGUAGE_META = {
+      python: {
+        label: "Python 3.12",
+        starter: "a, b = map(int, input().split())\nprint(a + b)\n",
+      },
+      c: {
+        label: "C (GCC)",
+        starter: "#include <stdio.h>\nint main(void) {\n    int a, b;\n    if (scanf(\"%d %d\", &a, &b) == 2) printf(\"%d\\n\", a + b);\n    return 0;\n}\n",
+      },
+      cpp: {
+        label: "C++ (G++)",
+        starter: "#include <iostream>\nusing namespace std;\nint main() {\n    long long a, b;\n    if (cin >> a >> b) cout << (a + b) << \"\\n\";\n    return 0;\n}\n",
+      },
+      java: {
+        label: "Java",
+        starter: "import java.util.Scanner;\npublic class Main {\n    public static void main(String[] args) {\n        Scanner sc = new Scanner(System.in);\n        if (sc.hasNextLong()) System.out.println(sc.nextLong() + sc.nextLong());\n    }\n}\n",
+      },
+      javascript: {
+        label: "JavaScript",
+        starter: "const fs = require('fs');\nconst parts = fs.readFileSync(0, 'utf8').trim().split(/\\s+/).map(Number);\nif (parts.length >= 2) console.log(parts[0] + parts[1]);\n",
+      },
+    };
+
+    const langButtons = document.querySelectorAll(".lang-btn");
+    const activeLangLabel = document.getElementById("active-lang-label");
     const problemSelect = document.getElementById("problem-select");
     const problemTitle = document.getElementById("problem-title");
     const problemDescription = document.getElementById("problem-description");
     const modeChip = document.getElementById("mode-chip");
-    const matchModeChip = document.getElementById("match-mode-chip");
     const timeLimitChip = document.getElementById("time-limit-chip");
-    const memoryLimitChip = document.getElementById("memory-limit-chip");
-    const testCountChip = document.getElementById("test-count-chip");
     const manualImageWrap = document.getElementById("manual-image-wrap");
     const manualImageEl = document.getElementById("manual-image-el");
     const manualDocWrap = document.getElementById("manual-doc-wrap");
@@ -199,11 +249,11 @@
     const historyTbody = document.getElementById("history-tbody");
     const refreshHistoryBtn = document.getElementById("refresh-history-btn");
 
+    let selectedLanguage = "python";
     let problemsById = {};
     let activeProblem = null;
     let pollTimer = null;
 
-    // Server-authoritative exam timer, lock/unlock, and tab-focus telemetry state
     const DEFAULT_EXAM_SECONDS = 30 * 60;
     let remainingSeconds = DEFAULT_EXAM_SECONDS;
     let examTimerInterval = null;
@@ -212,7 +262,7 @@
     let isLocked = false;
     let focusBlurCount = 0;
     let lastAuditTimestamp = 0;
-    const auditEntries = ["[Audit] Session active — syncing server timer..."];
+    const auditEntries = ["[Audit] Session active."];
 
     function escapeHtml(text) {
       return String(text ?? "")
@@ -226,6 +276,27 @@
       statusBadge.className = `status-pill ${cssClass}`.trim();
     }
 
+    function setLanguage(lang, updateEditorTemplate = true) {
+      selectedLanguage = LANGUAGE_META[lang] ? lang : "python";
+      langButtons.forEach((btn) => {
+        btn.classList.toggle("active", btn.getAttribute("data-lang") === selectedLanguage);
+      });
+      activeLangLabel.textContent = LANGUAGE_META[selectedLanguage].label;
+      if (updateEditorTemplate) {
+        if (selectedLanguage === "python" && activeProblem && activeProblem.starter_code) {
+          codeEditor.value = activeProblem.starter_code;
+        } else {
+          codeEditor.value = LANGUAGE_META[selectedLanguage].starter;
+        }
+      }
+    }
+
+    langButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        setLanguage(btn.getAttribute("data-lang"), true);
+      });
+    });
+
     function formatDuration(totalSeconds) {
       const mins = String(Math.floor(totalSeconds / 60)).padStart(2, "0");
       const secs = String(totalSeconds % 60).padStart(2, "0");
@@ -233,7 +304,7 @@
     }
 
     function updateTimerDisplay() {
-      examTimerChip.textContent = `Server Timer: ${formatDuration(remainingSeconds)}`;
+      examTimerChip.textContent = `Timer: ${formatDuration(remainingSeconds)}`;
     }
 
     function setLockedState(locked, reason = "") {
@@ -243,10 +314,8 @@
       runGradeBtn.disabled = locked;
       lockStatusPill.textContent = locked ? "Locked" : "Unlocked";
       lockStatusPill.className = `status-pill ${locked ? "failed" : "passed"}`;
-      lockToggleBtn.textContent = locked ? "Unlock Editor" : "Lock Editor";
-      if (reason) {
-        appendAuditEvent(reason);
-      }
+      lockToggleBtn.textContent = locked ? "Unlock" : "Lock";
+      if (reason) appendAuditEvent(reason);
     }
 
     function appendAuditEvent(message) {
@@ -264,15 +333,7 @@
       focusBlurCount = Number(session.tab_switch_count ?? focusBlurCount);
       focusCountReadout.textContent = String(focusBlurCount);
       updateTimerDisplay();
-
-      if (session.status === "locked") {
-        setLockedState(true);
-      } else if (session.status === "expired") {
-        if (examTimerInterval) {
-          clearInterval(examTimerInterval);
-          examTimerInterval = null;
-        }
-        timerToggleBtn.textContent = "Restart Timer";
+      if (session.status === "locked" || session.status === "expired") {
         setLockedState(true);
       } else {
         setLockedState(false);
@@ -293,12 +354,10 @@
           }),
         });
         if (!res.ok) return;
-        const session = await res.json();
-        applyServerSession(session);
-        appendAuditEvent(`Server exam session active (${session.session_id}).`);
+        applyServerSession(await res.json());
         startLocalCountdown();
       } catch (_err) {
-        // Offline UI still works cleanly if server sync is temporarily unavailable
+        // Continue cleanly offline
       }
     }
 
@@ -306,12 +365,8 @@
       if (!activeExamSessionId) return;
       try {
         const res = await fetch(`/exam/sessions/${encodeURIComponent(activeExamSessionId)}`);
-        if (!res.ok) return;
-        const session = await res.json();
-        applyServerSession(session);
-      } catch (_err) {
-        // Ignore transient network hiccup during polling
-      }
+        if (res.ok) applyServerSession(await res.json());
+      } catch (_err) {}
     }
 
     async function sendTelemetryEvent(eventType, detail) {
@@ -320,26 +375,18 @@
         const res = await fetch("/exam/telemetry", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            session_id: activeExamSessionId,
-            event_type: eventType,
-            detail,
-          }),
+          body: JSON.stringify({ session_id: activeExamSessionId, event_type: eventType, detail }),
         });
         if (res.ok) {
           const updated = await res.json();
           focusBlurCount = Number(updated.tab_switch_count ?? focusBlurCount);
           focusCountReadout.textContent = String(focusBlurCount);
         }
-      } catch (_err) {
-        // Keep local audit entry even if telemetry request drops
-      }
+      } catch (_err) {}
     }
 
     function startLocalCountdown() {
-      if (examTimerInterval) {
-        clearInterval(examTimerInterval);
-      }
+      if (examTimerInterval) clearInterval(examTimerInterval);
       timerToggleBtn.textContent = "Pause Timer";
       examTimerInterval = setInterval(() => {
         if (remainingSeconds > 0) {
@@ -350,11 +397,10 @@
           clearInterval(examTimerInterval);
           examTimerInterval = null;
           timerToggleBtn.textContent = "Restart Timer";
-          setLockedState(true, "Exam timer expired (00:00) — editor automatically locked.");
+          setLockedState(true, "Timer expired (00:00) — editor locked.");
           sendTelemetryEvent("timer_expired", "Countdown reached 00:00");
         }
       }, 1000);
-
       if (!serverSyncInterval) {
         serverSyncInterval = setInterval(syncServerExamSession, 10000);
       }
@@ -366,70 +412,36 @@
       lastAuditTimestamp = now;
       focusBlurCount += 1;
       focusCountReadout.textContent = String(focusBlurCount);
-      const detail = `Tab/window focus lost (${sourceLabel}) — total switches: ${focusBlurCount}`;
+      const detail = `Tab/window focus lost (${sourceLabel}) — switches: ${focusBlurCount}`;
       appendAuditEvent(detail);
       sendTelemetryEvent(eventType, detail);
     }
 
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) {
-        recordFocusLoss("tab_hidden", "visibility hidden");
-      } else {
-        appendAuditEvent("Tab returned to foreground.");
-        sendTelemetryEvent("tab_visible", "Tab returned to foreground");
+      if (document.hidden) recordFocusLoss("tab_hidden", "visibility hidden");
+      else {
+        appendAuditEvent("Tab returned.");
+        sendTelemetryEvent("tab_visible", "Tab returned");
       }
     });
-
-    window.addEventListener("blur", () => {
-      recordFocusLoss("window_blur", "window blur");
-    });
-
-    window.addEventListener("offline", () => {
-      appendAuditEvent("Network/LAN connection dropped (offline).");
-      sendTelemetryEvent("client_disconnect", "Browser reported offline");
-    });
-
-    window.addEventListener("online", () => {
-      appendAuditEvent("Network/LAN connection restored (online).");
-      sendTelemetryEvent("client_reconnect", "Browser returned online");
-    });
-
-    window.addEventListener("pagehide", () => {
-      if (!activeExamSessionId || !navigator.sendBeacon) return;
-      const blob = new Blob(
-        [
-          JSON.stringify({
-            session_id: activeExamSessionId,
-            event_type: "client_disconnect",
-            detail: "Student navigated away or closed window (pagehide)",
-          }),
-        ],
-        { type: "application/json" }
-      );
-      navigator.sendBeacon("/exam/telemetry", blob);
-    });
+    window.addEventListener("blur", () => recordFocusLoss("window_blur", "window blur"));
+    window.addEventListener("offline", () => sendTelemetryEvent("client_disconnect", "Browser offline"));
+    window.addEventListener("online", () => sendTelemetryEvent("client_reconnect", "Browser online"));
 
     timerToggleBtn.addEventListener("click", () => {
       if (examTimerInterval) {
         clearInterval(examTimerInterval);
         examTimerInterval = null;
         timerToggleBtn.textContent = "Resume Timer";
-        appendAuditEvent(`Local countdown paused at ${formatDuration(remainingSeconds)} (server clock continues).`);
         return;
       }
-
-      if (remainingSeconds <= 0) {
-        initServerExamSession(true);
-        return;
-      }
-
-      startLocalCountdown();
-      appendAuditEvent("Exam timer synced with server.");
+      if (remainingSeconds <= 0) initServerExamSession(true);
+      else startLocalCountdown();
     });
 
     lockToggleBtn.addEventListener("click", async () => {
       const nextLocked = !isLocked;
-      const reason = nextLocked ? "Editor locked by student/proctor." : "Editor unlocked.";
+      const reason = nextLocked ? "Locked by user/proctor." : "Unlocked.";
       setLockedState(nextLocked, reason);
       if (activeExamSessionId) {
         try {
@@ -439,15 +451,13 @@
             body: JSON.stringify({ locked: nextLocked, reason }),
           });
           if (res.ok) applyServerSession(await res.json());
-        } catch (_err) {
-          // Local lock still active
-        }
+        } catch (_err) {}
       }
     });
 
     clearAuditBtn.addEventListener("click", () => {
       auditEntries.length = 0;
-      auditEntries.push(`[Audit] Local view cleared (server switches recorded: ${focusBlurCount}).`);
+      auditEntries.push(`[Audit] Local view cleared (switches: ${focusBlurCount}).`);
       focusAuditLog.textContent = auditEntries[0];
     });
 
@@ -460,31 +470,27 @@
           problem = await detailRes.json();
           problemsById[problemId] = problem;
         }
-      } catch (_err) {
-        // Keep cached summary if detail refresh fails
-      }
+      } catch (_err) {}
       activeProblem = problem;
       const isManualMode =
         problem.grading_mode === "sandbox_review" || problem.execution_mode === "sandbox_review";
 
       problemTitle.textContent = problem.title;
-      modeChip.textContent = isManualMode ? "Mode: Manual Review" : "Mode: Test-Case Mode";
-      matchModeChip.textContent = isManualMode
-        ? "Evaluation: Rubric / Output"
-        : `Diff: ${problem.match_mode === "exact" ? "Exact Stdout" : "Normalized Stdout"}`;
-      timeLimitChip.textContent = `Time limit: ${problem.time_limit_seconds}s`;
-      memoryLimitChip.textContent = `Memory: ${problem.memory_limit_mb} MB`;
-      testCountChip.textContent = isManualMode
-        ? "Evaluation: Manual Review"
-        : `Tests: ${problem.total_test_cases} (${problem.hidden_test_cases} hidden)`;
-      codeEditor.value = problem.starter_code || "";
+      modeChip.textContent = isManualMode ? "Mode: Manual Check" : "Mode: Test Cases";
+      timeLimitChip.textContent = `Time: ${problem.time_limit_seconds}s`;
 
-      // Render only the problem fields allowed/provided by the teacher
+      const allowed = Array.isArray(problem.allowed_languages) && problem.allowed_languages.length > 0
+        ? problem.allowed_languages
+        : Object.keys(LANGUAGE_META);
+      langButtons.forEach((btn) => {
+        btn.style.display = allowed.includes(btn.getAttribute("data-lang")) ? "flex" : "none";
+      });
+      setLanguage(problem.default_language || "python", true);
+
       if (problem.description && problem.description.trim()) {
         problemDescription.textContent = problem.description;
         problemDescription.style.display = "block";
       } else {
-        problemDescription.textContent = "";
         problemDescription.style.display = "none";
       }
 
@@ -492,25 +498,20 @@
         manualImageEl.src = problem.manual_image_url;
         manualImageWrap.style.display = "block";
       } else {
-        manualImageEl.src = "";
         manualImageWrap.style.display = "none";
       }
 
       if (problem.manual_document_url) {
         manualDocLink.href = problem.manual_document_url;
-        manualDocName.textContent = problem.manual_document_name || "Attached lab manual document";
+        manualDocName.textContent = problem.manual_document_name || "Attached document";
         if (problem.manual_document_url.toLowerCase().endsWith(".pdf")) {
           manualDocFrame.src = problem.manual_document_url;
           manualDocFrame.style.display = "block";
         } else {
-          manualDocFrame.src = "";
           manualDocFrame.style.display = "none";
         }
         manualDocWrap.style.display = "block";
       } else {
-        manualDocLink.href = "#";
-        manualDocFrame.src = "";
-        manualDocFrame.style.display = "none";
         manualDocWrap.style.display = "none";
       }
 
@@ -518,7 +519,6 @@
         rubricList.innerHTML = problem.rubric.map((item) => `<li>${escapeHtml(item)}</li>`).join("");
         rubricWrap.style.display = "block";
       } else {
-        rubricList.innerHTML = "";
         rubricWrap.style.display = "none";
       }
 
@@ -526,27 +526,20 @@
         referenceNoteEl.textContent = problem.reference_output_note;
         referenceNoteWrap.style.display = "block";
       } else {
-        referenceNoteEl.textContent = "";
         referenceNoteWrap.style.display = "none";
       }
 
-      if (isManualMode) {
-        sampleCasesHeading.style.display = "none";
-        sampleCasesEl.style.display = "none";
-        sampleCasesEl.innerHTML = "";
-      } else if (problem.sample_cases && problem.sample_cases.length > 0) {
+      if (!isManualMode && problem.sample_cases && problem.sample_cases.length > 0) {
         sampleCasesHeading.style.display = "block";
         sampleCasesEl.style.display = "grid";
         sampleCasesEl.innerHTML = problem.sample_cases
           .map(
             (tc, idx) => `
-              <div class="case-card" style="--stagger-index: ${idx};">
+              <div class="case-card">
                 <div class="case-header">
-                  <span class="case-name">${escapeHtml(tc.name)}</span>
-                  <span class="case-meta">Visible Case</span>
+                  <span class="case-name">Example ${idx + 1} (${escapeHtml(tc.name)})</span>
                 </div>
-                <pre class="io-block"><strong>stdin:</strong>\n${escapeHtml(tc.stdin)}</pre>
-                <pre class="io-block"><strong>expected:</strong>\n${escapeHtml(tc.expected_stdout)}</pre>
+                <pre class="io-block"><strong>Input:</strong> ${escapeHtml(tc.stdin.trim())}\n<strong>Expected Output:</strong> ${escapeHtml(tc.expected_stdout.trim())}</pre>
               </div>
             `
           )
@@ -554,74 +547,10 @@
       } else {
         sampleCasesHeading.style.display = "none";
         sampleCasesEl.style.display = "none";
-        sampleCasesEl.innerHTML = "";
       }
 
       initServerExamSession(false);
       loadSubmissionHistory();
-    }
-
-    function formatTs(epochSec) {
-      if (!epochSec) return "--";
-      return new Date(Number(epochSec) * 1000).toLocaleTimeString([], { hour12: false });
-    }
-
-    async function loadSubmissionHistory() {
-      if (!activeProblem) return;
-      const sid = encodeURIComponent(studentIdInput.value.trim() || "anonymous");
-      const pid = encodeURIComponent(activeProblem.id);
-      try {
-        const res = await fetch(`/submissions?student_id=${sid}&problem_id=${pid}&limit=15`);
-        if (!res.ok) return;
-        const data = await res.json();
-        const items = data.submissions || [];
-        if (items.length === 0) {
-          historyTbody.innerHTML = '<tr><td colspan="4" class="muted">No submissions for this problem yet.</td></tr>';
-          return;
-        }
-        historyTbody.innerHTML = items
-          .map((item) => {
-            const scoreLabel =
-              item.score !== null && item.score !== undefined
-                ? `${item.verdict || item.status} • ${item.score}% (${item.passed}/${item.total})`
-                : item.execution_mode === "sandbox_review"
-                ? `${item.verdict || "REVIEW"} • Manual Review`
-                : item.status;
-            const pillCls =
-              item.needs_faculty_review
-                ? "review"
-                : item.verdict === "AC"
-                ? "passed"
-                : item.status === "failed" || (item.verdict && item.verdict !== "AC")
-                ? "failed"
-                : item.status;
-            return `
-              <tr>
-                <td class="case-name">${escapeHtml(item.submission_id)}</td>
-                <td><span class="status-pill ${escapeHtml(pillCls)}">${escapeHtml(scoreLabel)}</span></td>
-                <td class="case-meta">Q: ${formatTs(item.created_at)} &rarr; Run: ${formatTs(item.started_at)} &rarr; Done: ${formatTs(item.completed_at)}</td>
-                <td>
-                  <button type="button" class="btn secondary view-history-btn" data-id="${escapeHtml(item.submission_id)}">
-                    View
-                  </button>
-                </td>
-              </tr>
-            `;
-          })
-          .join("");
-
-        document.querySelectorAll(".view-history-btn").forEach((btn) => {
-          btn.addEventListener("click", async () => {
-            const id = btn.getAttribute("data-id");
-            const r = await fetch(`/submissions/${encodeURIComponent(id)}`);
-            if (r.ok) {
-              renderResults(await r.json());
-            }
-          });
-        });
-      } catch (_err) {
-        // Keep existing history table on transient offline error
-      }
     }
 
     async function loadProblems() {
@@ -639,15 +568,64 @@
           opt.textContent = p.title;
           problemSelect.appendChild(opt);
         });
-        if (problems.length > 0) {
-          selectProblem(problems[0].id);
-        } else {
-          problemTitle.textContent = "No problems available";
-        }
+        if (problems.length > 0) selectProblem(problems[0].id);
+        else problemTitle.textContent = "No problems available";
       } catch (err) {
         problemTitle.textContent = "Unable to load problems";
         problemDescription.textContent = `Backend unavailable (${err.message}).`;
       }
+    }
+
+    function formatTs(epochSec) {
+      if (!epochSec) return "--";
+      return new Date(Number(epochSec) * 1000).toLocaleTimeString([], { hour12: false });
+    }
+
+    async function loadSubmissionHistory() {
+      if (!activeProblem) return;
+      const sid = encodeURIComponent(studentIdInput.value.trim() || "anonymous");
+      const pid = encodeURIComponent(activeProblem.id);
+      try {
+        const res = await fetch(`/submissions?student_id=${sid}&problem_id=${pid}&limit=15`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const items = data.submissions || [];
+        if (items.length === 0) {
+          historyTbody.innerHTML = '<tr><td colspan="5" class="muted">No submissions yet.</td></tr>';
+          return;
+        }
+        historyTbody.innerHTML = items
+          .map((item) => {
+            const label =
+              item.score !== null && item.score !== undefined
+                ? `${item.verdict || item.status} (${item.passed}/${item.total})`
+                : item.needs_faculty_review
+                ? "Manual Review"
+                : item.status;
+            const pillCls = item.needs_faculty_review
+              ? "review"
+              : item.verdict === "AC"
+              ? "passed"
+              : "failed";
+            return `
+              <tr>
+                <td class="case-name">${escapeHtml(item.submission_id)}</td>
+                <td class="case-meta">${escapeHtml(item.language || "python")}</td>
+                <td><span class="status-pill ${pillCls}">${escapeHtml(label)}</span></td>
+                <td class="case-meta">${formatTs(item.started_at)} &rarr; ${formatTs(item.completed_at)}</td>
+                <td><button type="button" class="btn secondary view-history-btn" data-id="${escapeHtml(item.submission_id)}">View</button></td>
+              </tr>
+            `;
+          })
+          .join("");
+
+        document.querySelectorAll(".view-history-btn").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const r = await fetch(`/submissions/${encodeURIComponent(btn.getAttribute("data-id"))}`);
+            if (r.ok) renderResults(await r.json());
+          });
+        });
+      } catch (_err) {}
     }
 
     function renderResults(submission) {
@@ -661,23 +639,16 @@
         submission.needs_faculty_review;
 
       if (isReviewMode) {
-        if (submission.status === "failed") {
-          setStatus("Failed", "failed");
-        } else {
-          setStatus("Submitted for Manual Review", "review");
-        }
+        setStatus(submission.status === "failed" ? "Failed" : "Submitted for Manual Review", submission.status === "failed" ? "failed" : "review");
         scoreReadout.textContent = "Pending Review";
-        passedReadout.textContent = "Manual Mode";
+        passedReadout.textContent = "Manual Check";
       } else if (submission.score !== null && submission.score !== undefined) {
         const allPassed = Number(submission.passed) === Number(submission.total) && Number(submission.total) > 0;
-        const verdictPrefix = submission.verdict ? `${submission.verdict} • ` : "";
-        setStatus(`${verdictPrefix}Passed ${submission.passed}/${submission.total}`, allPassed ? "passed" : "failed");
+        setStatus(`${submission.verdict || "DONE"} • Passed ${submission.passed}/${submission.total}`, allPassed ? "passed" : "failed");
         scoreReadout.textContent = `${submission.score}%`;
         passedReadout.textContent = `${submission.passed}/${submission.total}`;
       } else {
         setStatus(submission.status || "failed", submission.status || "failed");
-        scoreReadout.textContent = "--";
-        passedReadout.textContent = "--";
       }
 
       if (submission.error) {
@@ -691,19 +662,13 @@
         const out = submission.sandbox_output;
         const okRun = out.status === "ok";
         resultsGrid.innerHTML = `
-          <article class="case-card ${okRun ? "review-card" : "fail"}" style="--stagger-index: 0;">
+          <article class="case-card ${okRun ? "review-card" : "fail"}">
             <div class="case-header">
-              <span class="case-name">sandbox_review</span>
+              <span class="case-name">Sandbox Execution Output</span>
               <span class="status-pill ${okRun ? "review" : "fail"}">${escapeHtml(okRun ? "Submitted for Manual Review" : out.status.toUpperCase())}</span>
             </div>
-            <div class="case-meta">
-              <span>Sandbox execution finished</span> &bull;
-              <span>${Number(out.duration_ms || 0).toFixed(1)} ms</span>
-            </div>
-            <div class="diff-reveal">
-              <pre class="io-block"><strong>stdout:</strong>\n${escapeHtml(out.stdout || "(no output)")}</pre>
-              ${out.stderr ? `<pre class="io-block"><strong>stderr:</strong>\n${escapeHtml(out.stderr)}</pre>` : ""}
-            </div>
+            <pre class="io-block"><strong>Output:</strong>\n${escapeHtml(out.stdout || "(no output)")}</pre>
+            ${out.stderr ? `<pre class="io-block"><strong>Errors:</strong>\n${escapeHtml(out.stderr)}</pre>` : ""}
           </article>
         `;
         return;
@@ -714,88 +679,38 @@
         return;
       }
 
-      function renderLineDiffHtml(diffObj) {
-        if (!diffObj) return "";
-        const entries = diffObj.line_diffs || [];
-        if (entries.length > 0) {
-          const rows = entries
-            .map((entry) => {
-              const cls =
-                entry.kind === "equal"
-                  ? ""
-                  : entry.kind === "insert"
-                  ? "added"
-                  : entry.kind === "delete"
-                  ? "removed"
-                  : "changed";
-              const lnExp = entry.line_no_expected ?? "";
-              const lnAct = entry.line_no_actual ?? "";
-              const marker =
-                entry.kind === "equal"
-                  ? " "
-                  : entry.kind === "insert"
-                  ? "+"
-                  : entry.kind === "delete"
-                  ? "-"
-                  : "~";
-              const text =
-                entry.kind === "delete"
-                  ? entry.expected_line
-                  : entry.kind === "insert"
-                  ? entry.actual_line
-                  : entry.kind === "replace"
-                  ? `${entry.expected_line ?? ""} -> ${entry.actual_line ?? ""}`
-                  : entry.actual_line;
-              return `<div class="diff-row ${cls}"><span class="diff-ln">${lnExp}/${lnAct}</span><span>${marker} ${escapeHtml(text ?? "")}</span></div>`;
-            })
-            .join("");
-          return `<div class="diff-pane"><div class="diff-pane-header">Line-by-Line Live Diff (expected / actual)</div><div class="diff-code">${rows}</div></div>`;
-        }
-        const diffLines = diffObj.unified_diff ? diffObj.unified_diff.join("") : "";
-        return diffLines ? `<pre class="io-block"><strong>live diff:</strong>\n${escapeHtml(diffLines)}</pre>` : "";
-      }
-
       const liveDiffs = submission.live_diffs || {};
       resultsGrid.innerHTML = cases
-        .map((c, idx) => {
+        .map((c) => {
           const stateClass = c.passed ? "pass" : "fail";
           const pillLabel = c.passed ? "PASSED" : `FAIL (${c.verdict || c.status.toUpperCase()})`;
           const diffObj = c.live_diff || liveDiffs[c.name];
           let detailsHtml = "";
 
           if (c.hidden) {
-            detailsHtml = '<p class="muted">Hidden test case — input and expected output are protected.</p>';
+            detailsHtml = '<p class="muted">Hidden check (expected output kept private).</p>';
           } else if (!c.passed) {
-            const matchNote = diffObj
-              ? diffObj.is_exact_match
-                ? "Exact match"
-                : diffObj.is_normalized_match
-                ? "Normalized match (whitespace differs)"
-                : "Output mismatch"
-              : "";
             detailsHtml = `
-              <div class="diff-reveal">
-                ${matchNote ? `<span class="case-meta">${escapeHtml(matchNote)}</span>` : ""}
-                <pre class="io-block"><strong>expected:</strong>\n${escapeHtml(c.expected_stdout)}</pre>
-                <pre class="io-block"><strong>actual:</strong>\n${escapeHtml(c.actual_stdout)}</pre>
-                ${c.stderr ? `<pre class="io-block"><strong>stderr:</strong>\n${escapeHtml(c.stderr)}</pre>` : ""}
-                ${renderLineDiffHtml(diffObj)}
-              </div>
+              <pre class="io-block"><strong>Expected:</strong> ${escapeHtml(c.expected_stdout)}</pre>
+              <pre class="io-block"><strong>Your Output:</strong> ${escapeHtml(c.actual_stdout)}</pre>
+              ${c.stderr ? `<pre class="io-block"><strong>Error:</strong>\n${escapeHtml(c.stderr)}</pre>` : ""}
             `;
-          } else if (diffObj && !diffObj.is_exact_match && diffObj.is_normalized_match) {
-            detailsHtml = '<p class="muted">Passed via normalized stdout (trailing whitespace/CRLF ignored).</p>';
+            if (diffObj && diffObj.line_diffs && diffObj.line_diffs.length > 0) {
+              const rows = diffObj.line_diffs
+                .filter((e) => e.kind !== "equal")
+                .map((e) => `<div class="diff-row changed"><span class="diff-ln">${e.line_no_expected ?? "-"}</span><span>Expected: ${escapeHtml(e.expected_line ?? "")} | Got: ${escapeHtml(e.actual_line ?? "")}</span></div>`)
+                .join("");
+              if (rows) detailsHtml += `<div class="diff-pane"><div class="diff-code">${rows}</div></div>`;
+            }
           }
 
           return `
-            <article class="case-card ${stateClass}" style="--stagger-index: ${idx};">
+            <article class="case-card ${stateClass}">
               <div class="case-header">
                 <span class="case-name">${escapeHtml(c.name)}</span>
                 <span class="status-pill ${stateClass}">${escapeHtml(pillLabel)}</span>
               </div>
-              <div class="case-meta">
-                <span>${c.hidden ? "Hidden" : "Public"}</span> &bull;
-                <span>${Number(c.duration_ms || 0).toFixed(1)} ms</span>
-              </div>
+              <div class="case-meta">${c.hidden ? "Hidden" : "Public"} &bull; ${Number(c.duration_ms || 0).toFixed(1)} ms</div>
               ${detailsHtml}
             </article>
           `;
@@ -808,18 +723,12 @@
         const res = await fetch(`/submissions/${encodeURIComponent(submissionId)}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-
         if (data.status === "completed" || data.status === "failed") {
           clearInterval(pollTimer);
           pollTimer = null;
           if (!isLocked) runGradeBtn.disabled = false;
           renderResults(data);
           loadSubmissionHistory();
-          if (data.started_at || data.completed_at) {
-            appendAuditEvent(
-              `Run ${data.submission_id} (${data.verdict || data.status}) — run: ${formatTs(data.started_at)}, done: ${formatTs(data.completed_at)}`
-            );
-          }
         } else {
           const posText = data.queue_position ? `${data.status} (#${data.queue_position})` : data.status;
           setStatus(posText, data.status);
@@ -839,22 +748,14 @@
       const sourceCode = codeEditor.value;
       if (!sourceCode.trim()) {
         errorBanner.style.display = "block";
-        errorBanner.textContent = "Please write Python code before running.";
+        errorBanner.textContent = "Please write code before clicking Run & Check.";
         return;
       }
-
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
-
+      if (pollTimer) clearInterval(pollTimer);
       errorBanner.style.display = "none";
       runGradeBtn.disabled = true;
       setStatus("queued", "queued");
-      scoreReadout.textContent = "--";
-      passedReadout.textContent = "--";
-      execTimeReadout.textContent = "-- ms";
-      resultsGrid.innerHTML = '<p class="muted">Running inside isolated Docker sandbox...</p>';
+      resultsGrid.innerHTML = '<p class="muted">Running inside sandbox...</p>';
 
       try {
         const res = await fetch("/submissions", {
@@ -862,6 +763,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             problem_id: activeProblem.id,
+            language: selectedLanguage,
             student_id: studentIdInput.value.trim() || "anonymous",
             source_code: sourceCode,
             exam_session_id: activeExamSessionId,
@@ -869,13 +771,8 @@
         });
         const data = await res.json();
         if (!res.ok) {
-          if (res.status === 403) {
-            setLockedState(true, `Server enforced lock/expiry: ${data.detail || "Submission blocked"}`);
-          }
+          if (res.status === 403) setLockedState(true, data.detail || "Submission blocked");
           throw new Error(data.detail || `HTTP ${res.status}`);
-        }
-        if (data.code_sha256) {
-          appendAuditEvent(`Submitted ${data.submission_id} (sha256:${data.code_sha256.slice(0, 12)})`);
         }
         setStatus(data.status || "queued", data.status || "queued");
         pollTimer = setInterval(() => pollSubmission(data.submission_id), 400);
@@ -893,8 +790,7 @@
         e.preventDefault();
         const start = codeEditor.selectionStart;
         const end = codeEditor.selectionEnd;
-        codeEditor.value =
-          codeEditor.value.substring(0, start) + "    " + codeEditor.value.substring(end);
+        codeEditor.value = codeEditor.value.substring(0, start) + "    " + codeEditor.value.substring(end);
         codeEditor.selectionStart = codeEditor.selectionEnd = start + 4;
       }
     });
@@ -906,7 +802,7 @@
     refreshHistoryBtn.addEventListener("click", loadSubmissionHistory);
     problemSelect.addEventListener("change", (e) => selectProblem(e.target.value));
     resetBtn.addEventListener("click", () => {
-      if (activeProblem && !isLocked) codeEditor.value = activeProblem.starter_code || "";
+      if (!isLocked) setLanguage(selectedLanguage, true);
     });
     runGradeBtn.addEventListener("click", submitCode);
 

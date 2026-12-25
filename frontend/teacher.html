@@ -3,196 +3,209 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Code Lab — Faculty Live Diff &amp; Problem Builder</title>
+  <title>Sandboxed Code Lab — Teacher Console</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="badge">FACULTY</span>
-      <h1>Live Diff &amp; Submission Dashboard</h1>
+      <span class="badge">TEACHER</span>
+      <h1>Teacher Console</h1>
     </div>
     <nav class="nav-links">
       <a href="/">Student Lab</a>
-      <a href="/teacher" class="active">Faculty Console</a>
+      <a href="/teacher" class="active">Teacher Console</a>
     </nav>
   </header>
 
-  <main class="faculty-layout">
-    <section class="panel builder-panel" style="--stagger-index: 0;">
-      <div class="panel-header">
-        <div>
-          <h2>Teacher Problem Builder</h2>
-          <p class="muted">Create structured test-case challenges or manual / lab-image review tasks.</p>
-        </div>
-        <div class="mode-toggle" role="group" aria-label="Grading mode toggle">
-          <button id="mode-test-case-btn" type="button" class="mode-btn active" data-mode="test_case">
-            Test-Case Mode (LeetCode-style)
-          </button>
-          <button id="mode-sandbox-review-btn" type="button" class="mode-btn" data-mode="sandbox_review">
-            Manual / Output-Only Mode
-          </button>
-        </div>
+  <main class="teacher-shell">
+    <!-- Clean 2-Tab Navigation so Teacher never feels confused -->
+    <div class="tab-bar" role="tablist">
+      <button id="tab-create-btn" type="button" class="tab-btn active" role="tab" aria-selected="true">
+        1. Create Lab Problem
+      </button>
+      <button id="tab-review-btn" type="button" class="tab-btn" role="tab" aria-selected="false">
+        2. Student Submissions &amp; Similarity Review
+      </button>
+    </div>
+
+    <!-- TAB 1: Clean Guided Problem Builder -->
+    <section id="tab-create-panel" class="panel">
+      <div>
+        <h2>Create a Lab Problem</h2>
+        <p class="muted">Fill the problem details and choose whether you want automated test cases or not.</p>
       </div>
 
       <form id="problem-builder-form" class="sample-list">
         <div class="builder-grid">
           <div class="form-field">
             <label for="pb-title">Problem Title</label>
-            <input id="pb-title" class="field-input" type="text" required placeholder="e.g. Reverse a Linked List" />
+            <input id="pb-title" class="field-input" type="text" required placeholder="e.g. Add Two Numbers" />
           </div>
           <div class="form-field">
-            <label for="pb-id">Problem ID (Optional Slug)</label>
-            <input id="pb-id" class="field-input" type="text" placeholder="auto-generated-from-title" />
+            <label for="pb-default-lang">Default Language</label>
+            <select id="pb-default-lang" class="field-select">
+              <option value="python">Python 3.12</option>
+              <option value="c">C (GCC)</option>
+              <option value="cpp">C++ (G++)</option>
+              <option value="java">Java</option>
+              <option value="javascript">JavaScript</option>
+            </select>
           </div>
           <div class="form-field">
-            <label for="pb-time">Time Limit (sec)</label>
-            <input id="pb-time" class="field-input" type="number" min="0.5" max="30" step="0.5" value="3.0" />
-          </div>
-          <div class="form-field">
-            <label for="pb-memory">Memory Limit (MB)</label>
-            <input id="pb-memory" class="field-input" type="number" min="32" max="512" step="32" value="128" />
+            <label for="pb-time">Time Limit (seconds)</label>
+            <input id="pb-time" class="field-input" type="number" min="0.5" max="30" step="0.5" value="2.0" />
           </div>
         </div>
 
         <div class="builder-grid">
           <div class="form-field">
-            <label for="pb-description">Problem Statement Text (Text and/or Lab Image)</label>
+            <label for="pb-description">Problem Question / Instructions</label>
             <textarea
               id="pb-description"
               class="field-textarea"
-              placeholder="Describe the task, input format, and constraints..."
+              placeholder="Write a simple question for students (or upload a lab manual image/PDF below)..."
             ></textarea>
           </div>
           <div class="form-field">
-            <label for="pb-starter">Starter Python Code (Optional)</label>
+            <label for="pb-starter">Starter Code (Optional)</label>
             <textarea
               id="pb-starter"
               class="field-textarea mono"
-              placeholder="# Starter template shown to students"
+              placeholder="# Optional starter code shown to students"
             ></textarea>
           </div>
         </div>
 
-        <div class="builder-grid">
-          <div class="form-field">
-            <label for="pb-image">Lab-Manual Image or Document (PNG, JPEG, WebP, GIF, PDF, TXT, MD — max 5 MB)</label>
-            <div class="control-group">
-              <input id="pb-image" class="field-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,.txt,.md" />
-              <button id="pb-clear-image" type="button" class="btn secondary" style="display: none;">Clear File</button>
-            </div>
-            <img id="pb-image-preview" class="manual-image-preview" alt="Lab manual preview" style="display: none;" />
-            <div id="pb-doc-preview" class="card muted" style="display: none;"></div>
+        <div class="form-field">
+          <label for="pb-image">Lab Manual Image or PDF / Text File (Optional)</label>
+          <div class="control-group">
+            <input id="pb-image" class="field-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,.txt,.md" />
+            <button id="pb-clear-image" type="button" class="btn secondary" style="display: none;">Remove File</button>
           </div>
+          <img id="pb-image-preview" class="manual-image-preview" alt="Lab manual preview" style="display: none;" />
+          <div id="pb-doc-preview" class="card muted" style="display: none;"></div>
+        </div>
 
-          <div id="sandbox-review-fields" class="form-field" style="display: none;">
-            <label for="pb-ref-note">Sample / Reference Output Note (Optional)</label>
-            <textarea
-              id="pb-ref-note"
-              class="field-textarea mono"
-              placeholder="Optional sample output note for sandbox_review..."
-            ></textarea>
-            <label for="pb-rubric" style="margin-top: 0.4rem;">Rubric Review Criteria (One Criterion per Line)</label>
-            <textarea
-              id="pb-rubric"
-              class="field-textarea"
-              placeholder="Correct algorithm &amp; output (5 pts)&#10;Handles edge cases cleanly (3 pts)&#10;Readable structure &amp; comments (2 pts)"
-            ></textarea>
-            <p class="muted">
-              Execution mode is set to <code>sandbox_review</code>: student code runs safely in Docker and is flagged for faculty rubric review.
-            </p>
+        <!-- Explicit Question Asked to Teacher -->
+        <div class="card" style="display: flex; flex-direction: column; gap: 0.75rem;">
+          <h3>Do you want to check student code with Test Cases?</h3>
+          <div class="choice-grid">
+            <button id="choice-yes-cases" type="button" class="choice-card active">
+              <span class="choice-title">Yes — Add Simple Test Cases</span>
+              <span class="muted">Provide easy inputs &amp; expected outputs (e.g., 2 3 &rarr; 5). Auto-grades student output.</span>
+            </button>
+            <button id="choice-no-cases" type="button" class="choice-card">
+              <span class="choice-title">No — Do Not Pass Test Cases (Manual Review)</span>
+              <span class="muted">No test cases needed. Student code runs safely in the sandbox and you review the output.</span>
+            </button>
           </div>
         </div>
 
+        <!-- Shown ONLY when Teacher picks YES -->
         <div id="test-case-builder" class="sample-list">
           <div class="panel-header">
             <div class="control-group">
-              <h3>Structured Test Cases</h3>
-              <select id="pb-match-mode" class="field-select" aria-label="Stdout matching mode">
-                <option value="normalized">Normalized Stdout (trim trailing spaces / CRLF)</option>
-                <option value="exact">Exact Stdout (strict char-for-char)</option>
+              <h3>Simple Test Cases</h3>
+              <select id="pb-match-mode" class="field-select" aria-label="Output matching mode">
+                <option value="normalized">Ignore extra trailing spaces (Recommended)</option>
+                <option value="exact">Exact character match</option>
               </select>
             </div>
-            <button id="add-case-btn" type="button" class="btn secondary">+ Add Test Case</button>
+            <button id="add-case-btn" type="button" class="btn secondary">+ Add Easy Case</button>
           </div>
           <div id="test-cases-container" class="sample-list"></div>
+        </div>
+
+        <!-- Shown ONLY when Teacher picks NO -->
+        <div id="sandbox-review-fields" class="builder-grid" style="display: none;">
+          <div class="form-field">
+            <label for="pb-ref-note">Expected Sample Output Note (Optional)</label>
+            <textarea
+              id="pb-ref-note"
+              class="field-textarea mono"
+              placeholder="Optional sample output note..."
+            ></textarea>
+          </div>
+          <div class="form-field">
+            <label for="pb-rubric">Evaluation Rubric Notes (Optional, 1 per line)</label>
+            <textarea
+              id="pb-rubric"
+              class="field-textarea"
+              placeholder="Logic &amp; correctness (5 marks)&#10;Clean output format (5 marks)"
+            ></textarea>
+          </div>
         </div>
 
         <div id="builder-feedback" class="alert-feedback" style="display: none;"></div>
 
         <div class="panel-header">
-          <span id="active-mode-summary" class="meta-chip">Mode: Test-Case Auto-Grade</span>
-          <button id="create-problem-btn" type="submit" class="btn primary">Create Problem</button>
+          <span id="active-mode-summary" class="meta-chip">Selected: Simple Test Cases (Auto-Grade)</span>
+          <button id="create-problem-btn" type="submit" class="btn primary">Save &amp; Publish Problem</button>
         </div>
       </form>
     </section>
 
-    <section class="panel" style="--stagger-index: 1;">
-      <div class="panel-header">
-        <h2>Live Student Submissions</h2>
-        <div class="control-group">
-          <select id="status-filter" class="field-select" aria-label="Filter by status">
-            <option value="all">All Statuses</option>
-            <option value="completed">Completed</option>
-            <option value="review">Needs Review</option>
-            <option value="running">Running</option>
-            <option value="queued">Queued</option>
-            <option value="failed">Failed</option>
-          </select>
-          <input
-            id="search-filter"
-            class="field-input"
-            type="text"
-            placeholder="Filter student or problem..."
-            aria-label="Filter student or problem"
-          />
-          <label class="muted" style="display: inline-flex; align-items: center; gap: 0.35rem;">
-            <input id="auto-refresh" type="checkbox" checked />
-            Auto-refresh
-          </label>
-          <button id="refresh-btn" type="button" class="btn secondary">Refresh</button>
-          <a href="/faculty/gradebook?format=csv" class="btn secondary" download="codelab-gradebook.csv">Export CSV</a>
-          <a href="/faculty/gradebook?format=json" class="btn secondary" download="codelab-gradebook.json">Export JSON</a>
+    <!-- TAB 2: Submissions, Similarity & Exam Telemetry -->
+    <div id="tab-review-panel" style="display: none; flex-direction: column; gap: 1.1rem;">
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Student Submissions</h2>
+          <div class="control-group">
+            <select id="status-filter" class="field-select" aria-label="Filter by status">
+              <option value="all">All Statuses</option>
+              <option value="completed">Completed</option>
+              <option value="review">Needs Review</option>
+              <option value="running">Running</option>
+              <option value="queued">Queued</option>
+              <option value="failed">Failed</option>
+            </select>
+            <input id="search-filter" class="field-input" type="text" placeholder="Search student or problem..." />
+            <label class="muted" style="display: inline-flex; align-items: center; gap: 0.3rem;">
+              <input id="auto-refresh" type="checkbox" checked />
+              Auto-refresh
+            </label>
+            <button id="refresh-btn" type="button" class="btn secondary">Refresh</button>
+            <a href="/faculty/gradebook?format=csv" class="btn secondary" download="codelab-gradebook.csv">Export CSV</a>
+            <a href="/faculty/gradebook?format=json" class="btn secondary" download="codelab-gradebook.json">Export JSON</a>
+          </div>
         </div>
-      </div>
 
-      <div id="faculty-stats" class="meta-row">
-        <span class="meta-chip">Total: 0</span>
-        <span class="meta-chip">Completed: 0</span>
-        <span class="meta-chip">Avg Score: --</span>
-      </div>
+        <div id="faculty-stats" class="meta-row">
+          <span class="meta-chip">Total: 0</span>
+          <span class="meta-chip">Completed: 0</span>
+          <span class="meta-chip">Avg Score: --</span>
+        </div>
 
-      <div style="overflow-x: auto;">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Submission</th>
-              <th>Student</th>
-              <th>Problem</th>
-              <th>Status</th>
-              <th>Score / Mode</th>
-              <th>Action</th>
-            </tr>
-          </thead>
-          <tbody id="submissions-tbody">
-            <tr>
-              <td colspan="6" class="muted">Loading submissions...</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+        <div style="overflow-x: auto;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Submission</th>
+                <th>Student</th>
+                <th>Language</th>
+                <th>Problem</th>
+                <th>Status</th>
+                <th>Score / Verdict</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="submissions-tbody">
+              <tr><td colspan="7" class="muted">Loading submissions...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
 
-    <div class="right-column">
-      <section class="panel" style="--stagger-index: 2;">
+      <section class="panel">
         <div class="panel-header">
           <div>
             <h2>AST Similarity Review Table</h2>
-            <p class="muted">Threshold-filtered structural comparisons for faculty inspection.</p>
+            <p class="muted">Threshold-filtered structural comparison between submissions.</p>
           </div>
           <div class="control-group">
             <label for="similarity-threshold-input" class="muted">Threshold: <span id="similarity-threshold-label" class="readout-value">85%</span></label>
-            <input id="similarity-threshold-input" type="range" min="50" max="100" step="5" value="85" aria-label="Similarity flag threshold" />
+            <input id="similarity-threshold-input" type="range" min="50" max="100" step="5" value="85" />
             <label class="muted" style="display: inline-flex; align-items: center; gap: 0.3rem;">
               <input id="flagged-only-checkbox" type="checkbox" />
               Flagged only
@@ -206,47 +219,35 @@
 
         <div id="similarity-summary-row" class="meta-row">
           <span class="meta-chip">Pairs: 0</span>
-          <span class="meta-chip">Flagged for Review: 0</span>
+          <span class="meta-chip">Flagged: 0</span>
         </div>
 
         <div style="overflow-x: auto;">
           <table class="data-table">
             <thead>
               <tr>
-                <th>Student Pair</th>
+                <th>Students</th>
                 <th>Problem</th>
-                <th>Analysis</th>
+                <th>Method</th>
                 <th>Similarity</th>
-                <th>Review Flag</th>
+                <th>Status</th>
                 <th>Action</th>
               </tr>
             </thead>
             <tbody id="similarity-pairs-tbody">
-              <tr>
-                <td colspan="6" class="muted">No similarity pairs computed yet (needs 2+ completed submissions).</td>
-              </tr>
+              <tr><td colspan="6" class="muted">No similarity pairs yet.</td></tr>
             </tbody>
           </table>
         </div>
       </section>
 
-      <section class="panel" style="--stagger-index: 3;">
-        <h2>Manual Pair Comparison</h2>
-        <p class="muted">Select any two submissions to inspect side-by-side.</p>
-        <div class="control-group">
-          <select id="compare-a-select" class="field-select" aria-label="Submission A"></select>
-          <select id="compare-b-select" class="field-select" aria-label="Submission B"></select>
-          <button id="compare-manual-btn" type="button" class="btn primary">Compare Side-by-Side</button>
-        </div>
-      </section>
-
-      <section class="panel" style="--stagger-index: 4;">
+      <section class="panel">
         <div class="panel-header">
-          <h2>Exam Window Telemetry &amp; Audit</h2>
-          <span class="meta-chip">Server Timers</span>
+          <h2>Exam Window Telemetry &amp; Timers</h2>
+          <span class="meta-chip">Server-Enforced</span>
         </div>
-        <div id="telemetry-sessions-list" class="sample-list">
-          <p class="muted">No active exam sessions recorded yet.</p>
+        <div id="telemetry-sessions-list" class="cases-grid">
+          <p class="muted">No active exam sessions yet.</p>
         </div>
       </section>
     </div>
@@ -256,16 +257,14 @@
     <div class="modal-dialog">
       <div class="panel-header">
         <div class="brand">
-          <h2 id="diff-modal-title">Side-by-Side Code Comparison</h2>
+          <h2 id="diff-modal-title">Code Comparison</h2>
           <span id="modal-similarity-badge" class="similarity-badge">--% Similarity</span>
         </div>
         <button id="close-modal-btn" type="button" class="btn secondary">Close</button>
       </div>
-
       <div id="modal-review-note" class="disclaimer-banner">
         Similarity flags require faculty review and are NOT proof of cheating.
       </div>
-
       <div class="modal-body">
         <div class="side-diff-grid">
           <div class="diff-pane">
@@ -277,9 +276,8 @@
             <div id="pane-b-code" class="diff-code"></div>
           </div>
         </div>
-
-        <div class="diff-reveal">
-          <h3>Block &amp; Unified Diff / Sandbox Summary</h3>
+        <div>
+          <h3>Details / Unified Diff</h3>
           <pre id="modal-unified-diff" class="terminal-box" style="margin-top: 0.4rem;"></pre>
         </div>
       </div>
@@ -287,8 +285,13 @@
   </div>
 
   <script>
-    const modeTestCaseBtn = document.getElementById("mode-test-case-btn");
-    const modeSandboxReviewBtn = document.getElementById("mode-sandbox-review-btn");
+    const tabCreateBtn = document.getElementById("tab-create-btn");
+    const tabReviewBtn = document.getElementById("tab-review-btn");
+    const tabCreatePanel = document.getElementById("tab-create-panel");
+    const tabReviewPanel = document.getElementById("tab-review-panel");
+
+    const choiceYesCases = document.getElementById("choice-yes-cases");
+    const choiceNoCases = document.getElementById("choice-no-cases");
     const testCaseBuilder = document.getElementById("test-case-builder");
     const sandboxReviewFields = document.getElementById("sandbox-review-fields");
     const activeModeSummary = document.getElementById("active-mode-summary");
@@ -296,9 +299,8 @@
     const addCaseBtn = document.getElementById("add-case-btn");
     const problemBuilderForm = document.getElementById("problem-builder-form");
     const pbTitle = document.getElementById("pb-title");
-    const pbId = document.getElementById("pb-id");
+    const pbDefaultLang = document.getElementById("pb-default-lang");
     const pbTime = document.getElementById("pb-time");
-    const pbMemory = document.getElementById("pb-memory");
     const pbDescription = document.getElementById("pb-description");
     const pbStarter = document.getElementById("pb-starter");
     const pbImage = document.getElementById("pb-image");
@@ -320,9 +322,6 @@
     const reviewNoteBanner = document.getElementById("review-note-banner");
     const similaritySummaryRow = document.getElementById("similarity-summary-row");
     const similarityPairsTbody = document.getElementById("similarity-pairs-tbody");
-    const compareASelect = document.getElementById("compare-a-select");
-    const compareBSelect = document.getElementById("compare-b-select");
-    const compareManualBtn = document.getElementById("compare-manual-btn");
     const telemetrySessionsList = document.getElementById("telemetry-sessions-list");
     const similarityThresholdInput = document.getElementById("similarity-threshold-input");
     const similarityThresholdLabel = document.getElementById("similarity-threshold-label");
@@ -351,17 +350,34 @@
         .replace(/>/g, "&gt;");
     }
 
+    function switchTab(tabName) {
+      const isCreate = tabName === "create";
+      tabCreateBtn.classList.toggle("active", isCreate);
+      tabReviewBtn.classList.toggle("active", !isCreate);
+      tabCreateBtn.setAttribute("aria-selected", String(isCreate));
+      tabReviewBtn.setAttribute("aria-selected", String(!isCreate));
+      tabCreatePanel.style.display = isCreate ? "flex" : "none";
+      tabReviewPanel.style.display = isCreate ? "none" : "flex";
+      if (!isCreate) fetchFacultyData();
+    }
+
+    tabCreateBtn.addEventListener("click", () => switchTab("create"));
+    tabReviewBtn.addEventListener("click", () => switchTab("review"));
+
     function setBuilderMode(mode) {
       builderMode = mode;
       const isTestCase = mode === "test_case";
-      modeTestCaseBtn.classList.toggle("active", isTestCase);
-      modeSandboxReviewBtn.classList.toggle("active", !isTestCase);
+      choiceYesCases.classList.toggle("active", isTestCase);
+      choiceNoCases.classList.toggle("active", !isTestCase);
       testCaseBuilder.style.display = isTestCase ? "grid" : "none";
-      sandboxReviewFields.style.display = isTestCase ? "none" : "flex";
+      sandboxReviewFields.style.display = isTestCase ? "none" : "grid";
       activeModeSummary.textContent = isTestCase
-        ? "Mode: Test-Case Auto-Grade"
-        : "Mode: Manual / Output-Only (sandbox_review)";
+        ? "Selected: Simple Test Cases (Auto-Grade)"
+        : "Selected: No Test Cases (Run & Manual Review)";
     }
+
+    choiceYesCases.addEventListener("click", () => setBuilderMode("test_case"));
+    choiceNoCases.addEventListener("click", () => setBuilderMode("sandbox_review"));
 
     function addTestCaseRow(initial = {}) {
       caseCounter += 1;
@@ -369,28 +385,28 @@
       row.className = "test-case-row";
       row.innerHTML = `
         <div class="form-field">
-          <label>Name</label>
+          <label>Case Name</label>
           <input class="field-input tc-name" type="text" value="${escapeHtml(initial.name || `case_${caseCounter}`)}" />
         </div>
         <div class="form-field">
-          <label>stdin</label>
-          <textarea class="field-textarea mono tc-stdin" style="min-height: 54px;" placeholder="input">${escapeHtml(initial.stdin || "")}</textarea>
+          <label>Input (stdin)</label>
+          <textarea class="field-textarea mono tc-stdin" style="min-height: 52px;" placeholder="e.g. 2 3">${escapeHtml(initial.stdin || "")}</textarea>
         </div>
         <div class="form-field">
-          <label>expected_stdout</label>
-          <textarea class="field-textarea mono tc-expected" style="min-height: 54px;" placeholder="expected output">${escapeHtml(initial.expected_stdout || "")}</textarea>
+          <label>Expected Output</label>
+          <textarea class="field-textarea mono tc-expected" style="min-height: 52px;" placeholder="e.g. 5">${escapeHtml(initial.expected_stdout || "")}</textarea>
         </div>
-        <label class="muted" style="display: inline-flex; align-items: center; gap: 0.35rem; margin-top: 1.45rem;">
+        <label class="muted" style="display: inline-flex; align-items: center; gap: 0.35rem; margin-top: 1.7rem;">
           <input class="tc-visible" type="checkbox" ${initial.hidden ? "" : "checked"} />
-          Visible to students
+          Show to student
         </label>
-        <button type="button" class="btn secondary remove-case-btn" style="margin-top: 1.2rem;">Remove</button>
+        <button type="button" class="btn secondary remove-case-btn" style="margin-top: 1.45rem;">Remove</button>
       `;
-      row.querySelector(".remove-case-btn").addEventListener("click", () => {
-        row.remove();
-      });
+      row.querySelector(".remove-case-btn").addEventListener("click", () => row.remove());
       testCasesContainer.appendChild(row);
     }
+
+    addCaseBtn.addEventListener("click", () => addTestCaseRow());
 
     function showBuilderFeedback(message, kind) {
       builderFeedback.textContent = message;
@@ -416,9 +432,8 @@
         };
         reader.readAsDataURL(file);
       } else {
-        pbImagePreview.src = "";
         pbImagePreview.style.display = "none";
-        pbDocPreview.textContent = `Attached document: ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+        pbDocPreview.textContent = `Attached: ${file.name}`;
         pbDocPreview.style.display = "block";
       }
     });
@@ -427,14 +442,9 @@
       pbImage.value = "";
       pbImagePreview.src = "";
       pbImagePreview.style.display = "none";
-      pbDocPreview.textContent = "";
       pbDocPreview.style.display = "none";
       pbClearImage.style.display = "none";
     });
-
-    modeTestCaseBtn.addEventListener("click", () => setBuilderMode("test_case"));
-    modeSandboxReviewBtn.addEventListener("click", () => setBuilderMode("sandbox_review"));
-    addCaseBtn.addEventListener("click", () => addTestCaseRow());
 
     problemBuilderForm.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -449,7 +459,7 @@
         return;
       }
       if (!description && !hasFile) {
-        showBuilderFeedback("Provide problem statement text and/or upload a lab-manual image or document.", "error");
+        showBuilderFeedback("Please write the problem question or attach a lab-manual image/file.", "error");
         return;
       }
 
@@ -460,56 +470,38 @@
           const stdin = row.querySelector(".tc-stdin").value;
           const expected = row.querySelector(".tc-expected").value;
           const visible = row.querySelector(".tc-visible").checked;
-          testCases.push({
-            name,
-            stdin,
-            expected_stdout: expected,
-            hidden: !visible,
-          });
+          if (expected.trim() || stdin.trim()) {
+            testCases.push({ name, stdin, expected_stdout: expected, hidden: !visible });
+          }
         });
         if (testCases.length === 0) {
-          showBuilderFeedback("Test-Case Mode requires at least one test case.", "error");
+          showBuilderFeedback("Add at least one simple test case, or choose 'No — Do Not Pass Test Cases'.", "error");
           return;
         }
       }
 
       const formData = new FormData();
-      if (pbId.value.trim()) formData.append("id", pbId.value.trim());
       formData.append("title", title);
       formData.append("description", description);
       formData.append("starter_code", pbStarter.value);
+      formData.append("default_language", pbDefaultLang.value || "python");
       formData.append("grading_mode", builderMode);
       formData.append("execution_mode", builderMode === "sandbox_review" ? "sandbox_review" : "auto_grade");
       formData.append("match_mode", pbMatchMode.value || "normalized");
       formData.append("reference_output_note", pbRefNote.value);
-      const rubricItems = pbRubric.value
-        .split("\n")
-        .map((line) => line.trim())
-        .filter(Boolean);
+      const rubricItems = pbRubric.value.split("\n").map((l) => l.trim()).filter(Boolean);
       formData.append("rubric", JSON.stringify(rubricItems));
-      formData.append("time_limit_seconds", pbTime.value || "3.0");
-      formData.append("memory_limit_mb", pbMemory.value || "128");
+      formData.append("time_limit_seconds", pbTime.value || "2.0");
+      formData.append("memory_limit_mb", "128");
       formData.append("test_cases", JSON.stringify(testCases));
-      if (hasFile) {
-        formData.append("manual_file", pbImage.files[0]);
-      }
+      if (hasFile) formData.append("manual_file", pbImage.files[0]);
 
       createProblemBtn.disabled = true;
       try {
-        const res = await fetch("/problems", {
-          method: "POST",
-          body: formData,
-        });
+        const res = await fetch("/problems", { method: "POST", body: formData });
         const data = await res.json();
-        if (!res.ok) {
-          const detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
-          throw new Error(detail || `HTTP ${res.status}`);
-        }
-        showBuilderFeedback(
-          `Created "${data.title}" (${data.id}) in ${data.grading_mode} mode.`,
-          "success"
-        );
-        pbId.value = "";
+        if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail));
+        showBuilderFeedback(`Saved "${data.title}" (${data.grading_mode === "sandbox_review" ? "Manual Review" : `${data.total_test_cases} Test Cases`}).`, "success");
         pbTitle.value = "";
         pbDescription.value = "";
         pbStarter.value = "";
@@ -517,7 +509,7 @@
         pbRubric.value = "";
         pbClearImage.click();
       } catch (err) {
-        showBuilderFeedback(`Could not create problem: ${err.message}`, "error");
+        showBuilderFeedback(`Error: ${err.message}`, "error");
       } finally {
         createProblemBtn.disabled = false;
       }
@@ -545,17 +537,14 @@
         autoCompleted.length > 0
           ? (autoCompleted.reduce((acc, s) => acc + Number(s.score || 0), 0) / autoCompleted.length).toFixed(1)
           : "--";
-      const reviewCount = allSubmissions.filter((s) => s.needs_faculty_review).length;
       facultyStats.innerHTML = `
         <span class="meta-chip">Total: ${allSubmissions.length}</span>
         <span class="meta-chip">Completed: ${allSubmissions.filter((s) => s.status === "completed").length}</span>
-        <span class="meta-chip">Needs Review: ${reviewCount}</span>
         <span class="meta-chip">Avg Score: ${avgScore}${avgScore === "--" ? "" : "%"}</span>
       `;
 
       if (filtered.length === 0) {
-        submissionsTbody.innerHTML =
-          '<tr><td colspan="6" class="muted">No matching submissions found.</td></tr>';
+        submissionsTbody.innerHTML = '<tr><td colspan="7" class="muted">No matching submissions found.</td></tr>';
         return;
       }
 
@@ -566,25 +555,19 @@
           const statusLabel = isReview && sub.status === "completed" ? "review" : sub.status;
           const scoreText =
             sub.score !== null && sub.score !== undefined
-              ? `${sub.verdict ? `${sub.verdict} • ` : ""}${sub.score}% (${sub.passed}/${sub.total})`
+              ? `${sub.verdict || ""} • ${sub.score}% (${sub.passed}/${sub.total})`
               : sub.execution_mode === "sandbox_review"
-              ? `${sub.verdict ? `${sub.verdict} • ` : ""}sandbox_review`
+              ? `${sub.verdict || ""} • Manual Review`
               : "--";
-          const auditMeta = sub.code_sha256
-            ? `<div class="case-meta">sha256:${escapeHtml(sub.code_sha256.slice(0, 10))} &bull; switches: ${Number(sub.tab_switch_count || 0)} &bull; disconnects: ${Number(sub.disconnect_count || 0)} &bull; reconnects: ${Number(sub.reconnect_count || 0)}</div>`
-            : "";
           return `
             <tr>
-              <td class="case-name">${escapeHtml(sub.submission_id)}${auditMeta}</td>
+              <td class="case-name">${escapeHtml(sub.submission_id)}</td>
               <td>${escapeHtml(sub.student_id)}</td>
+              <td class="case-meta">${escapeHtml(sub.language || "python")}</td>
               <td class="case-meta">${escapeHtml(sub.problem_id)}</td>
               <td><span class="status-pill ${escapeHtml(statusClass)}">${escapeHtml(statusLabel)}</span></td>
               <td class="case-meta">${escapeHtml(scoreText)}</td>
-              <td>
-                <button type="button" class="btn secondary pick-sub-btn" data-id="${escapeHtml(sub.submission_id)}">
-                  Inspect
-                </button>
-              </td>
+              <td><button type="button" class="btn secondary pick-sub-btn" data-id="${escapeHtml(sub.submission_id)}">Inspect</button></td>
             </tr>
           `;
         })
@@ -592,85 +575,46 @@
 
       document.querySelectorAll(".pick-sub-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
-          const id = btn.getAttribute("data-id");
-          const sub = allSubmissions.find((s) => s.submission_id === id);
+          const sub = allSubmissions.find((s) => s.submission_id === btn.getAttribute("data-id"));
           if (!sub) return;
           const fmtTs = (ts) => (ts ? new Date(Number(ts) * 1000).toLocaleTimeString([], { hour12: false }) : "--");
-          const timingSummary = `Timestamps: queued ${fmtTs(sub.created_at)} | run ${fmtTs(sub.started_at)} | done ${fmtTs(sub.completed_at)}`;
-          const rubricSummary =
-            Array.isArray(sub.rubric) && sub.rubric.length > 0
-              ? `--- Faculty Rubric ---\n${sub.rubric.map((r, i) => `${i + 1}. [ ] ${r}`).join("\n")}`
-              : "";
-          const sandboxSummary = sub.sandbox_output
-            ? [
-                timingSummary,
-                `Status: ${sub.sandbox_output.status} (${sub.sandbox_output.duration_ms} ms)`,
-                rubricSummary,
-                `--- stdout ---\n${sub.sandbox_output.stdout || "(empty)"}`,
-                sub.sandbox_output.stderr ? `--- stderr ---\n${sub.sandbox_output.stderr}` : "",
-              ]
-                .filter(Boolean)
-                .join("\n\n")
-            : [timingSummary, rubricSummary].filter(Boolean).join("\n\n");
+          const details = [
+            `Language: ${sub.language || "python"} | Queued: ${fmtTs(sub.created_at)} | Run: ${fmtTs(sub.started_at)} | Done: ${fmtTs(sub.completed_at)}`,
+            sub.sandbox_output ? `--- Output ---\n${sub.sandbox_output.stdout || "(empty)"}` : "",
+            sub.sandbox_output && sub.sandbox_output.stderr ? `--- Errors ---\n${sub.sandbox_output.stderr}` : "",
+          ].filter(Boolean).join("\n\n");
           openDiffModal({
             labelA: `${sub.student_id} (${sub.submission_id})`,
             codeA: sub.source_code || "",
-            labelB: "Compare Target (select another in Manual Comparison)",
-            codeB: compareBSelect.value
-              ? (allSubmissions.find((s) => s.submission_id === compareBSelect.value)?.source_code || "")
-              : sub.source_code || "",
+            labelB: "Code View",
+            codeB: sub.source_code || "",
             similarityPercent: null,
             flagged: Boolean(sub.needs_faculty_review),
-            unifiedDiff: sandboxSummary ? [sandboxSummary] : [],
+            unifiedDiff: [details],
             reviewNote: reviewNoteBanner.textContent,
           });
         });
       });
     }
 
-    function populateCompareDropdowns() {
-      const prevA = compareASelect.value;
-      const prevB = compareBSelect.value;
-      const optionsHtml = allSubmissions
-        .map(
-          (s) =>
-            `<option value="${escapeHtml(s.submission_id)}">${escapeHtml(s.student_id)} — ${escapeHtml(s.submission_id)} (${escapeHtml(s.problem_id)})</option>`
-        )
-        .join("");
-      compareASelect.innerHTML = optionsHtml || '<option value="">No submissions</option>';
-      compareBSelect.innerHTML = optionsHtml || '<option value="">No submissions</option>';
-
-      if (prevA && allSubmissions.some((s) => s.submission_id === prevA)) compareASelect.value = prevA;
-      if (prevB && allSubmissions.some((s) => s.submission_id === prevB)) {
-        compareBSelect.value = prevB;
-      } else if (allSubmissions.length > 1) {
-        compareBSelect.value = allSubmissions[1].submission_id;
-      }
-    }
-
     function renderSimilarityPairs() {
       const thresholdPct = Number(similarityThresholdInput.value || 85);
       const flaggedOnly = Boolean(flaggedOnlyCheckbox.checked);
-
-      const evaluated = (allPairs || []).map((pair, idx) => {
-        const pct = Number(pair.similarity_percent || 0);
-        const isFlagged = pct >= thresholdPct;
-        return { ...pair, _idx: idx, _flagged: isFlagged };
-      });
+      const evaluated = (allPairs || []).map((pair, idx) => ({
+        ...pair,
+        _idx: idx,
+        _flagged: Number(pair.similarity_percent || 0) >= thresholdPct,
+      }));
       const flaggedCount = evaluated.filter((p) => p._flagged).length;
       const visiblePairs = flaggedOnly ? evaluated.filter((p) => p._flagged) : evaluated;
 
       similaritySummaryRow.innerHTML = `
-        <span class="meta-chip">Pairs Evaluated: ${evaluated.length}</span>
+        <span class="meta-chip">Pairs: ${evaluated.length}</span>
         <span class="meta-chip">Flagged (&ge; ${thresholdPct}%): ${flaggedCount}</span>
       `;
 
       if (visiblePairs.length === 0) {
-        similarityPairsTbody.innerHTML = `<tr><td colspan="6" class="muted">${
-          evaluated.length === 0
-            ? "No similarity pairs computed yet (needs 2+ completed submissions from distinct students)."
-            : "No pairs meet the current threshold filter."
-        }</td></tr>`;
+        similarityPairsTbody.innerHTML = '<tr><td colspan="6" class="muted">No similarity pairs match the filter yet.</td></tr>';
         return;
       }
 
@@ -683,19 +627,12 @@
             : '<span class="status-pill passed">Normal</span>';
           return `
             <tr>
-              <td>
-                <div class="case-name">${escapeHtml(pair.student_a)} vs ${escapeHtml(pair.student_b)}</div>
-                <div class="case-meta">${escapeHtml(pair.submission_a)} / ${escapeHtml(pair.submission_b)}</div>
-              </td>
+              <td class="case-name">${escapeHtml(pair.student_a)} vs ${escapeHtml(pair.student_b)}</td>
               <td class="case-meta">${escapeHtml(pair.problem_id)}</td>
               <td class="case-meta">${escapeHtml(pair.analysis_mode)}</td>
               <td><span class="similarity-badge ${badgeClass}">${pct.toFixed(1)}%</span></td>
               <td>${reviewBadge}</td>
-              <td>
-                <button type="button" class="btn primary open-pair-btn" data-index="${pair._idx}">
-                  Compare
-                </button>
-              </td>
+              <td><button type="button" class="btn primary open-pair-btn" data-index="${pair._idx}">Compare</button></td>
             </tr>
           `;
         })
@@ -706,7 +643,6 @@
           const pair = allPairs[Number(btn.getAttribute("data-index"))];
           if (!pair) return;
           const pct = Number(pair.similarity_percent || 0);
-          const isFlagged = pct >= thresholdPct;
           const subA = allSubmissions.find((s) => s.submission_id === pair.submission_a);
           const subB = allSubmissions.find((s) => s.submission_id === pair.submission_b);
           openDiffModal({
@@ -715,7 +651,7 @@
             labelB: `${pair.student_b} (${pair.submission_b})`,
             codeB: subB ? subB.source_code : "",
             similarityPercent: pct,
-            flagged: isFlagged,
+            flagged: pct >= thresholdPct,
             unifiedDiff: pair.unified_diff || [],
             reviewNote: pair.review_note,
           });
@@ -723,109 +659,29 @@
       });
     }
 
-    function renderSideBySideLines(codeA, codeB) {
-      const linesA = String(codeA || "").split("\n");
-      const linesB = String(codeB || "").split("\n");
-      const maxLen = Math.max(linesA.length, linesB.length);
-
-      let htmlA = "";
-      let htmlB = "";
-      for (let i = 0; i < maxLen; i += 1) {
-        const lineA = linesA[i];
-        const lineB = linesB[i];
-        const differs = lineA !== lineB;
-        const clsA = differs ? (lineA === undefined ? "removed" : "changed") : "";
-        const clsB = differs ? (lineB === undefined ? "added" : "changed") : "";
-        htmlA += `<div class="diff-row ${clsA}"><span class="diff-ln">${i + 1}</span><span>${escapeHtml(lineA ?? "")}</span></div>`;
-        htmlB += `<div class="diff-row ${clsB}"><span class="diff-ln">${i + 1}</span><span>${escapeHtml(lineB ?? "")}</span></div>`;
-      }
-      paneACode.innerHTML = htmlA;
-      paneBCode.innerHTML = htmlB;
-    }
-
-    function openDiffModal({
-      labelA,
-      codeA,
-      labelB,
-      codeB,
-      similarityPercent,
-      flagged,
-      unifiedDiff,
-      reviewNote,
-    }) {
-      paneAHeader.textContent = labelA;
-      paneBHeader.textContent = labelB;
-      renderSideBySideLines(codeA, codeB);
-
-      if (similarityPercent !== null && similarityPercent !== undefined) {
-        const pct = Number(similarityPercent).toFixed(1);
-        modalSimilarityBadge.textContent = flagged
-          ? `${pct}% Similarity — Flagged for Review`
-          : `${pct}% Similarity`;
-        modalSimilarityBadge.className = `similarity-badge ${
-          similarityPercent >= 90 ? "high" : flagged ? "flagged" : ""
-        }`.trim();
-      } else {
-        modalSimilarityBadge.textContent = flagged ? "Sandbox Review Inspection" : "Side-by-Side Inspection";
-        modalSimilarityBadge.className = `similarity-badge ${flagged ? "flagged" : ""}`.trim();
-      }
-
-      modalReviewNote.textContent =
-        reviewNote || "Similarity flags require faculty review and are NOT proof of cheating.";
-
-      const diffText =
-        unifiedDiff && unifiedDiff.length > 0
-          ? unifiedDiff.join("")
-          : "No unified diff lines (submissions may be identical or inspected manually).";
-      modalUnifiedDiff.textContent = diffText;
-
-      diffModal.classList.add("open");
-    }
-
-    function closeDiffModal() {
-      diffModal.classList.remove("open");
-    }
-
     function renderTelemetrySessions(sessions) {
       if (!sessions || sessions.length === 0) {
-        telemetrySessionsList.innerHTML = '<p class="muted">No active exam sessions recorded yet.</p>';
+        telemetrySessionsList.innerHTML = '<p class="muted">No active exam sessions yet.</p>';
         return;
       }
       telemetrySessionsList.innerHTML = sessions
-        .map((sess, idx) => {
+        .map((sess) => {
           const mins = String(Math.floor((sess.remaining_seconds || 0) / 60)).padStart(2, "0");
           const secs = String((sess.remaining_seconds || 0) % 60).padStart(2, "0");
-          const pillCls =
-            sess.status === "active" ? "passed" : sess.status === "locked" ? "review" : "failed";
+          const pillCls = sess.status === "active" ? "passed" : sess.status === "locked" ? "review" : "failed";
           const nextLock = !sess.locked;
-          const recentEvents = (sess.events || [])
-            .slice(-4)
-            .reverse()
-            .map((ev) => {
-              const t = new Date(Number(ev.server_ts || 0) * 1000).toLocaleTimeString([], { hour12: false });
-              return `[${t}] ${ev.event_type}: ${ev.detail || ""}`;
-            })
-            .join("\n");
           return `
-            <article class="case-card ${(sess.tab_switch_count > 0 || sess.disconnect_count > 0) ? "review-card" : ""}" style="--stagger-index: ${idx};">
+            <article class="case-card ${(sess.tab_switch_count > 0 || sess.disconnect_count > 0) ? "review-card" : ""}">
               <div class="case-header">
                 <span class="case-name">${escapeHtml(sess.student_id)} &bull; ${escapeHtml(sess.problem_id)}</span>
                 <span class="status-pill ${pillCls}">${escapeHtml(sess.status)}</span>
               </div>
               <div class="case-meta">
-                Timer: ${mins}:${secs} &bull; Switches: ${Number(sess.tab_switch_count || 0)} &bull; Disconnects: ${Number(sess.disconnect_count || 0)} &bull; Reconnects: ${Number(sess.reconnect_count || 0)} &bull; Runs: ${Number(sess.submission_count || 0)}
+                Timer: ${mins}:${secs} &bull; Switches: ${Number(sess.tab_switch_count || 0)} &bull; Disconnects: ${Number(sess.disconnect_count || 0)} &bull; Runs: ${Number(sess.submission_count || 0)}
               </div>
-              ${recentEvents ? `<pre class="io-block">${escapeHtml(recentEvents)}</pre>` : ""}
-              <div class="actions">
-                <button
-                  type="button"
-                  class="btn secondary toggle-session-lock-btn"
-                  data-session-id="${escapeHtml(sess.session_id)}"
-                  data-next-locked="${nextLock}"
-                >
-                  ${sess.locked ? "Unlock Session" : "Lock Session"}
-                </button>
-              </div>
+              <button type="button" class="btn secondary toggle-session-lock-btn" data-session-id="${escapeHtml(sess.session_id)}" data-next-locked="${nextLock}">
+                ${sess.locked ? "Unlock Session" : "Lock Session"}
+              </button>
             </article>
           `;
         })
@@ -838,14 +694,45 @@
           await fetch(`/exam/sessions/${encodeURIComponent(sid)}/lock`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              locked: nextLocked,
-              reason: nextLocked ? "Locked by faculty console." : "Unlocked by faculty console.",
-            }),
+            body: JSON.stringify({ locked: nextLocked, reason: nextLocked ? "Locked by teacher." : "Unlocked by teacher." }),
           });
           fetchFacultyData();
         });
       });
+    }
+
+    function openDiffModal({ labelA, codeA, labelB, codeB, similarityPercent, flagged, unifiedDiff, reviewNote }) {
+      paneAHeader.textContent = labelA;
+      paneBHeader.textContent = labelB;
+      const linesA = String(codeA || "").split("\n");
+      const linesB = String(codeB || "").split("\n");
+      const maxLen = Math.max(linesA.length, linesB.length);
+      let htmlA = "";
+      let htmlB = "";
+      for (let i = 0; i < maxLen; i += 1) {
+        const lineA = linesA[i];
+        const lineB = linesB[i];
+        const differs = lineA !== lineB;
+        htmlA += `<div class="diff-row ${differs ? "changed" : ""}"><span class="diff-ln">${i + 1}</span><span>${escapeHtml(lineA ?? "")}</span></div>`;
+        htmlB += `<div class="diff-row ${differs ? "changed" : ""}"><span class="diff-ln">${i + 1}</span><span>${escapeHtml(lineB ?? "")}</span></div>`;
+      }
+      paneACode.innerHTML = htmlA;
+      paneBCode.innerHTML = htmlB;
+
+      if (similarityPercent !== null && similarityPercent !== undefined) {
+        modalSimilarityBadge.textContent = `${Number(similarityPercent).toFixed(1)}% Similarity`;
+        modalSimilarityBadge.className = `similarity-badge ${similarityPercent >= 90 ? "high" : flagged ? "flagged" : ""}`.trim();
+      } else {
+        modalSimilarityBadge.textContent = "Submission Details";
+        modalSimilarityBadge.className = "similarity-badge";
+      }
+      modalReviewNote.textContent = reviewNote || "Similarity flags require faculty review and are NOT proof of cheating.";
+      modalUnifiedDiff.textContent = unifiedDiff && unifiedDiff.length > 0 ? unifiedDiff.join("") : "No diff details.";
+      diffModal.classList.add("open");
+    }
+
+    function closeDiffModal() {
+      diffModal.classList.remove("open");
     }
 
     async function fetchFacultyData() {
@@ -860,44 +747,16 @@
         const data = await subRes.json();
         allSubmissions = data.submissions || [];
         allPairs = data.top_similarity_pairs || [];
-        if (data.review_note) {
-          reviewNoteBanner.textContent = data.review_note;
-        }
         renderSubmissionsTable();
-        populateCompareDropdowns();
         renderSimilarityPairs();
-
         if (telRes.ok) {
           const telData = await telRes.json();
           renderTelemetrySessions(telData.sessions || []);
         }
       } catch (err) {
-        submissionsTbody.innerHTML = `<tr><td colspan="6" class="muted">Unable to load faculty feed (${escapeHtml(err.message)}).</td></tr>`;
+        submissionsTbody.innerHTML = `<tr><td colspan="7" class="muted">Unable to load submissions (${escapeHtml(err.message)}).</td></tr>`;
       }
     }
-
-    compareManualBtn.addEventListener("click", () => {
-      const subA = allSubmissions.find((s) => s.submission_id === compareASelect.value);
-      const subB = allSubmissions.find((s) => s.submission_id === compareBSelect.value);
-      if (!subA || !subB) return;
-
-      const matchingPair = allPairs.find(
-        (p) =>
-          (p.submission_a === subA.submission_id && p.submission_b === subB.submission_id) ||
-          (p.submission_a === subB.submission_id && p.submission_b === subA.submission_id)
-      );
-
-      openDiffModal({
-        labelA: `${subA.student_id} (${subA.submission_id})`,
-        codeA: subA.source_code || "",
-        labelB: `${subB.student_id} (${subB.submission_id})`,
-        codeB: subB.source_code || "",
-        similarityPercent: matchingPair ? matchingPair.similarity_percent : null,
-        flagged: matchingPair ? matchingPair.flagged : false,
-        unifiedDiff: matchingPair ? matchingPair.unified_diff : [],
-        reviewNote: matchingPair ? matchingPair.review_note : reviewNoteBanner.textContent,
-      });
-    });
 
     statusFilter.addEventListener("change", renderSubmissionsTable);
     searchFilter.addEventListener("input", renderSubmissionsTable);
@@ -920,18 +779,18 @@
     });
 
     function configureAutoRefresh() {
-      if (refreshTimer) {
-        clearInterval(refreshTimer);
-        refreshTimer = null;
-      }
+      if (refreshTimer) clearInterval(refreshTimer);
       if (autoRefreshCheckbox.checked) {
-        refreshTimer = setInterval(fetchFacultyData, 3000);
+        refreshTimer = setInterval(() => {
+          if (tabReviewPanel.style.display !== "none") fetchFacultyData();
+        }, 3000);
       }
     }
     autoRefreshCheckbox.addEventListener("change", configureAutoRefresh);
 
-    addTestCaseRow({ name: "sample_1", stdin: "2 3\n", expected_stdout: "5\n", hidden: false });
-    fetchFacultyData();
+    // Simple beginner-friendly default test cases
+    addTestCaseRow({ name: "example_1", stdin: "2 3\n", expected_stdout: "5\n", hidden: false });
+    addTestCaseRow({ name: "example_2", stdin: "10 20\n", expected_stdout: "30\n", hidden: false });
     configureAutoRefresh();
   </script>
 </body>
