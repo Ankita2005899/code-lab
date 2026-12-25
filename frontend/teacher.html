@@ -541,9 +541,9 @@
           const statusLabel = isReview && sub.status === "completed" ? "review" : sub.status;
           const scoreText =
             sub.score !== null && sub.score !== undefined
-              ? `${sub.score}% (${sub.passed}/${sub.total})`
+              ? `${sub.verdict ? `${sub.verdict} • ` : ""}${sub.score}% (${sub.passed}/${sub.total})`
               : sub.execution_mode === "sandbox_review"
-              ? "sandbox_review"
+              ? `${sub.verdict ? `${sub.verdict} • ` : ""}sandbox_review`
               : "--";
           const auditMeta = sub.code_sha256
             ? `<div class="case-meta">sha256:${escapeHtml(sub.code_sha256.slice(0, 10))} &bull; switches: ${Number(sub.tab_switch_count || 0)} &bull; disconnects: ${Number(sub.disconnect_count || 0)}</div>`

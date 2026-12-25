@@ -85,12 +85,22 @@ class GradeReport(BaseModel):
     execution_mode: ExecutionMode = "auto_grade"
     match_mode: MatchMode = "normalized"
     needs_faculty_review: bool = False
+    verdict: VerdictType = "AC"
     rubric: list[str] = Field(default_factory=list)
     passed: int = 0
     total: int = 0
     score: float | None = 0.0
     sandbox_output: SandboxResult | None = None
     cases: list[TestCaseOutcome] = Field(default_factory=list)
+
+
+def aggregate_verdict(outcomes: list[TestCaseOutcome]) -> VerdictType:
+    """Compute overall AC/WA/TLE/MLE/RE verdict across all test-case outcomes."""
+    verdicts = {outcome.verdict for outcome in outcomes}
+    for priority_verdict in ("TLE", "MLE", "RE", "WA"):
+        if priority_verdict in verdicts:
+            return priority_verdict
+    return "AC"
 
 
 def normalize_output(text: str) -> str:
@@ -198,6 +208,7 @@ class Grader:
             execution_mode="auto_grade",
             match_mode=match_mode,
             needs_faculty_review=False,
+            verdict=aggregate_verdict(outcomes),
             passed=passed_count,
             total=total,
             score=score,
@@ -244,6 +255,7 @@ class Grader:
             execution_mode="sandbox_review",
             match_mode=problem.match_mode,
             needs_faculty_review=True,
+            verdict=verdict,
             rubric=problem.rubric,
             passed=1 if ran_cleanly else 0,
             total=1,

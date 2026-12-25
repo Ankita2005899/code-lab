@@ -580,7 +580,8 @@
         passedReadout.textContent = "Manual Mode";
       } else if (submission.score !== null && submission.score !== undefined) {
         const allPassed = Number(submission.passed) === Number(submission.total) && Number(submission.total) > 0;
-        setStatus(`Passed ${submission.passed}/${submission.total}`, allPassed ? "passed" : "failed");
+        const verdictPrefix = submission.verdict ? `${submission.verdict} • ` : "";
+        setStatus(`${verdictPrefix}Passed ${submission.passed}/${submission.total}`, allPassed ? "passed" : "failed");
         scoreReadout.textContent = `${submission.score}%`;
         passedReadout.textContent = `${submission.passed}/${submission.total}`;
       } else {

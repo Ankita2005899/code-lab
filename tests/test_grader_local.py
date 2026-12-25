@@ -671,6 +671,7 @@ def test_exact_normalized_diff_hidden_isolation_and_doc_rubric(tmp_path: Path) -
         TestCase(name="hid_case", stdin="", expected_stdout="5\n", hidden=True),
     ]
     norm_report = Grader(runner=WhitespaceRunner()).grade("p1", "print(5)", cases, match_mode="normalized")
+    assert norm_report.verdict == "AC"
     assert norm_report.passed == 2 and norm_report.score == 100.0
     assert norm_report.cases[0].verdict == "AC"
     assert norm_report.cases[0].exact_match is False
@@ -684,6 +685,7 @@ def test_exact_normalized_diff_hidden_isolation_and_doc_rubric(tmp_path: Path) -
     assert norm_report.cases[1].normalized_match is None
 
     exact_report = Grader(runner=WhitespaceRunner()).grade("p1", "print(5)", cases, match_mode="exact")
+    assert exact_report.verdict == "WA"
     assert exact_report.passed == 0 and exact_report.score == 0.0
     assert exact_report.cases[0].verdict == "WA"
     assert exact_report.cases[1].verdict == "WA"
